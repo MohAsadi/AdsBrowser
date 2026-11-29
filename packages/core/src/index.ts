@@ -8,3 +8,4 @@ export * from './launcher/index.js';
 export * from './api/index.js';
 export * as cli from './cli/index.js';
 export * as mcp from './mcp/index.js';
+export * as ui from './ui/index.js';

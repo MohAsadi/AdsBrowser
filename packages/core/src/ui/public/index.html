@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>ABX Profile Manager</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <h1>ABX Profiles</h1>
+    <nav class="tabs" aria-label="View">
+      <button type="button" id="tab-active" class="tab" aria-pressed="true">Profiles</button>
+      <button type="button" id="tab-trash" class="tab" aria-pressed="false">Trash</button>
+    </nav>
+    <button type="button" id="btn-logout" class="ghost" hidden>Forget token</button>
+  </header>
+
+  <main id="main">
+    <section id="login" hidden>
+      <form id="login-form" autocomplete="off">
+        <h2>Session token</h2>
+        <p>Paste the session token printed when the UI server started (or open the printed URL).</p>
+        <label>Token <input id="token-input" type="password" required autocomplete="off" spellcheck="false"></label>
+        <button type="submit" class="primary">Connect</button>
+      </form>
+    </section>
+
+    <section id="app" hidden>
+      <div class="toolbar" role="search">
+        <label>Search <input id="q" type="search" placeholder="name, notes, tag"></label>
+        <label>Group <select id="f-group"><option value="">All</option></select></label>
+        <label>Tag <select id="f-tag"><option value="">All</option></select></label>
+        <button type="button" id="btn-refresh">Refresh</button>
+        <button type="button" id="btn-new" class="primary">New profile</button>
+      </div>
+
+      <div class="bulk" id="bulk" hidden>
+        <span id="bulk-count"></span>
+        <button type="button" data-bulk="start">Start</button>
+        <button type="button" data-bulk="stop">Stop</button>
+        <button type="button" data-bulk="tag">Add tag...</button>
+        <button type="button" data-bulk="trash" class="danger">Trash</button>
+        <button type="button" data-bulk="restore">Restore</button>
+        <button type="button" data-bulk="purge" class="danger">Purge</button>
+      </div>
+
+      <div id="msg" role="status" aria-live="polite"></div>
+
+      <div class="tablewrap">
+        <table id="tbl">
+          <thead>
+            <tr>
+              <th scope="col"><input type="checkbox" id="sel-all" aria-label="Select all"></th>
+              <th scope="col">Name</th><th scope="col">Group</th><th scope="col">Tags</th>
+              <th scope="col">Status</th><th scope="col">Proxy</th><th scope="col">OS</th><th scope="col">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <p id="empty" hidden>No profiles.</p>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="dlg" aria-labelledby="dlg-title">
+    <form id="pform" method="dialog" autocomplete="off">
+      <h2 id="dlg-title">Profile</h2>
+      <label>Name <input id="p-name" required maxlength="200"></label>
+      <label>OS
+        <select id="p-os"><option value="windows">Windows</option><option value="macos">macOS</option><option value="linux">Linux</option></select>
+      </label>
+      <label>Group <input id="p-group" maxlength="100"></label>
+      <label>Tags (comma separated) <input id="p-tags"></label>
+      <label>Notes <textarea id="p-notes" rows="3"></textarea></label>
+      <label>Proxy <input id="p-proxy" placeholder="socks5://user:pass@host:1080 or host:port:user:pass" spellcheck="false"></label>
+      <p class="hint">Leave empty for no proxy. When editing, an unchanged proxy keeps its stored password.</p>
+      <p id="p-err" class="err" role="alert"></p>
+      <div class="actions">
+        <button type="button" id="p-cancel">Cancel</button>
+        <button type="submit" class="primary" id="p-save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-cdp" aria-labelledby="cdp-title">
+    <h2 id="cdp-title">CDP endpoint</h2>
+    <p id="cdp-name"></p>
+    <input id="cdp-url" readonly aria-label="CDP WebSocket endpoint">
+    <div class="actions">
+      <button type="button" id="cdp-copy">Copy</button>
+      <button type="button" id="cdp-close" class="primary">Close</button>
+    </div>
+  </dialog>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>
