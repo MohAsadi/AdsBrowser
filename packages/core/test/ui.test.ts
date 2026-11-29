@@ -81,6 +81,33 @@ describe('static serving', () => {
   });
 });
 
+describe('feature panels', () => {
+  it('ships the panels, builds DOM with textContent only, and only talks to the /api proxy', async () => {
+    const html = (await call('GET', '/')).text;
+    const js = (await call('GET', '/app.js')).text;
+    for (const id of ['dlg-proxy', 'dlg-import', 'dlg-cookies', 'dlg-status', 'dlg-ext', 'dlg-pw', 'view-history', 'view-templates', 'view-audit', 'btn-quick', 'a-verify', 'p-startpages', 'p-bookmarks', 'p-status', 'p-ext']) {
+      expect(html, id).toContain(`id="${id}"`);
+    }
+    for (const route of ['/proxies/parse', '/proxies/check', '/proxies/assign', '/profiles/import', '/templates', '/history', '/audit', '/statuses', '/extensions', '/profiles/quick', '/save-regular', '/password', '/cookies']) {
+      expect(js, route).toContain(route);
+    }
+    expect(js).not.toMatch(/fetch\(\s*['"`]https?:/);
+    expect(js).not.toMatch(/\.(innerHTML|outerHTML)|insertAdjacentHTML|document\.write|eval\(|new Function/);
+    expect(js).not.toMatch(/localStorage/); // secrets (cookies, passwords) are never persisted by the UI
+    expect(html).not.toMatch(/<input[^>]*type="password"[^>]*value=/i);
+  });
+  it('forwards the new feature routes through the proxy with the key injected', async () => {
+    seen = [];
+    for (const [m, p] of [['POST', '/api/proxies/check'], ['GET', '/api/history?limit=5'], ['GET', '/api/audit?verify=1'], ['POST', '/api/profiles/quick'], ['PATCH', '/api/statuses/a'], ['GET', '/api/profiles/x/cookies?format=json']] as const) {
+      const r = await call(m, p, { headers: authed({ 'content-type': 'application/json' }), body: m === 'GET' ? undefined : '{}' });
+      expect(r.status, p).toBe(201);
+    }
+    expect(seen.map((s) => s.url)).toEqual(['/v1/proxies/check', '/v1/history?limit=5', '/v1/audit?verify=1', '/v1/profiles/quick', '/v1/statuses/a', '/v1/profiles/x/cookies?format=json']);
+    for (const s of seen) expect(s.headers.authorization).toBe(`Bearer ${API_KEY}`);
+    expect((await call('GET', '/api/history')).status).toBe(401);
+  });
+});
+
 describe('network guards', () => {
   it('refuses non-loopback bind addresses and missing key', () => {
     expect(() => createUiServer({ apiUrl: 'http://127.0.0.1:1', apiKey: 'k', host: '0.0.0.0' })).toThrow(/loopback/);

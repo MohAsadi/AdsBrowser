@@ -23,8 +23,8 @@ Parity caveat: the three vendors rebase a patched Chromium roughly every 2 weeks
 - Task 1 of implementation: download candidates into isolated dirs, hash-verify, run acceptance tests (section 5), pick the first adapter. Downloaded binaries are untrusted: run only after review, never auto-update silently.
 
 ## 3. Architecture (mirrors all three products)
-- **Manager app**: Electron + TypeScript (React UI).
-- **Core service** (same process or sidecar): profile store (SQLite), per-profile isolated `--user-data-dir`, encryption at rest (AES-256-GCM, key derived from a master password via Argon2id; lost password = lost data, as Multilogin).
+- **Manager app**: TypeScript local server + vanilla-JS web UI served on loopback (changed from Electron/React: no heavy deps, same security model).
+- **Core service** (same process or sidecar): profile store (SQLite), per-profile isolated `--user-data-dir`, encryption at rest (AES-256-GCM, key from master password via scrypt for now — Argon2id is a later swap behind deriveKey(); lost password = lost data, as Multilogin; note: only profile RECORDS are encrypted, not the engine-written browser data dirs).
 - **Fingerprint generator**: produces *coherent* sets (OS ↔ GPU ↔ fonts ↔ screen ↔ cores/RAM ↔ UA ↔ client hints); rejects impossible combos (e.g. macOS + NVIDIA; 2 cores + 64 GB). Per-profile seed → stable hashes. Modes per parameter: Real / Noise / Masked / Custom (from Multilogin + Dolphin + AdsPower).
 - **Proxy layer**: HTTP/HTTPS/SOCKS4/SOCKS5(+auth), local forwarding proxy for authenticated upstreams, checker (connectivity, exit IP, geo, ASN, latency), auto-match timezone/language/geolocation/WebRTC to exit IP, change-IP URL, rotation intervals, bulk import/assign.
 - **Local REST API** (default `127.0.0.1:50400`, Bearer key, rate-limited, bound to loopback only): `start` returns CDP `wsEndpoint` → Selenium (custom chromedriver), Puppeteer, Playwright work unchanged. Headless flag.

@@ -1,7 +1,7 @@
 // ABX manager UI. Vanilla JS, no inline scripts. All user data is rendered via textContent only.
 const $ = (id) => document.getElementById(id);
 const TOKEN_KEY = 'abx.session';
-const state = { token: '', trash: false, profiles: [], states: {}, selected: new Set(), endpoints: {}, editing: null };
+const state = { token: '', view: 'profiles', trash: false, profiles: [], states: {}, selected: new Set(), endpoints: {}, editing: null, extensions: [], pw: null, ckProfile: null };
 
 // ---------- API (through the local /api proxy; the real API key never reaches the browser) ----------
 async function api(method, path, body) {
@@ -32,7 +32,8 @@ function logout() {
   showLogin();
 }
 function showLogin() {
-  $('login').hidden = false; $('app').hidden = true; $('btn-logout').hidden = true;
+  $('login').hidden = false; $('btn-logout').hidden = true;
+  for (const id of ['app', 'view-history', 'view-templates', 'view-audit']) $(id).hidden = true;
   $('token-input').focus();
 }
 
@@ -154,19 +155,24 @@ function row(p) {
     if (running) {
       actions.append(btn('Stop', () => act(() => api('POST', `/profiles/${enc(p.id)}/stop`, {}), 'Stopped')));
       actions.append(btn('CDP', () => showCdp(p, st.wsEndpoint)));
+      actions.append(btn('Cookies', () => openCookies(p)));
     } else {
       actions.append(btn('Start', async () => {
+        if (p.passwordProtected) return openPw('start', p);
         await act(async () => { const r = await api('POST', `/profiles/${enc(p.id)}/start`, {}); showCdp(p, r.wsEndpoint); }, 'Started');
       }));
     }
+    if (p.ephemeral) actions.append(btn('Keep', () => act(() => api('POST', `/profiles/${enc(p.id)}/save-regular`, {}), 'Saved as a regular profile')));
+    actions.append(btn('Password', () => openPw(p.passwordProtected ? 'change' : 'set', p)));
     actions.append(btn('Edit', () => openForm(p)));
     actions.append(btn('Trash', () => act(() => api('DELETE', `/profiles/${enc(p.id)}`), 'Moved to trash'), 'danger'));
   }
   const status = el('span', { class: 'status ' + (running ? 'running' : 'stopped'), text: state.trash ? 'trashed' : running ? 'running' : 'stopped' });
   return el('tr', null,
     el('td', null, cb),
-    el('th', { scope: 'row', text: p.name }),
+    el('th', { scope: 'row', text: (p.passwordProtected ? '[locked] ' : '') + (p.ephemeral ? '[quick] ' : '') + p.name }),
     el('td', { text: p.group || '' }),
+    el('td', { text: p.status || '' }),
     tags,
     el('td', null, status),
     el('td', { text: p.proxy ? `${p.proxy.type}://${maskHost(p.proxy.host)}:${p.proxy.port}` : 'none' }),
@@ -199,6 +205,7 @@ async function bulk(kind) {
   const ids = [...state.selected];
   const byId = (id) => state.profiles.find((p) => p.id === id);
   let tag = '';
+  if (kind === 'proxies') { openProxies(); return; }
   if (kind === 'tag') { tag = (prompt('Tag to add to selected profiles:') || '').trim(); if (!tag) return; }
   if (kind === 'trash' && !confirm(`Move ${ids.length} profile(s) to trash?`)) return;
   if (kind === 'purge' && !confirm(`Permanently delete ${ids.length} profile(s)? This cannot be undone.`)) return;
@@ -220,7 +227,30 @@ async function bulk(kind) {
 }
 
 // ---------- create / edit ----------
-function openForm(p) {
+async function fillFormLists(p) {
+  const sel = $('p-status');
+  let statuses = [];
+  try { statuses = (await api('GET', '/statuses')).statuses; } catch { /* not enabled */ }
+  sel.replaceChildren(el('option', { value: '', text: '(none)' }), ...statuses.map((v) => el('option', { value: v, text: v })));
+  sel.value = p && p.status && statuses.includes(p.status) ? p.status : '';
+  try { state.extensions = (await api('GET', '/extensions')).extensions; } catch { state.extensions = []; }
+  const box = $('p-ext');
+  box.replaceChildren();
+  for (const x of state.extensions) {
+    const cb = el('input', { type: 'checkbox', value: x.id });
+    cb.checked = !!(p && (p.extensions || []).includes(x.id));
+    box.append(el('label', { class: 'inline' }, cb, el('span', { text: `${x.name} ${x.version}` })));
+  }
+  $('p-ext-empty').hidden = state.extensions.length > 0;
+}
+function parseBookmarks(text) {
+  return lines(text).map((l) => {
+    const [title, url, folder] = l.split('|').map((x) => x.trim());
+    if (!title || !url) throw new Error('Bookmarks: use "title | url | folder" per line');
+    return folder ? { title, url, folder } : { title, url };
+  });
+}
+async function openForm(p) {
   state.editing = p || null;
   $('dlg-title').textContent = p ? 'Edit profile' : 'New profile';
   $('p-name').value = p ? p.name : '';
@@ -229,7 +259,10 @@ function openForm(p) {
   $('p-tags').value = p ? (p.tags || []).join(', ') : '';
   $('p-notes').value = (p && p.notes) || '';
   $('p-proxy').value = p ? proxyToString(p.proxy) : '';
+  $('p-startpages').value = p ? (p.startPages || []).join('\n') : '';
+  $('p-bookmarks').value = p ? (p.bookmarks || []).map((b) => [b.title, b.url, b.folder].filter((x) => x !== undefined).join(' | ')).join('\n') : '';
   $('p-err').textContent = '';
+  await fillFormLists(p);
   $('dlg').showModal();
   $('p-name').focus();
 }
@@ -241,13 +274,19 @@ async function submitForm(ev) {
     const proxy = parseProxy($('p-proxy').value);
     const body = { name: $('p-name').value.trim(), group: $('p-group').value.trim() || undefined, notes: $('p-notes').value, tags: parseTags($('p-tags').value), proxy };
     const os = $('p-os').value;
+    const status = $('p-status').value, startPages = lines($('p-startpages').value), bookmarks = parseBookmarks($('p-bookmarks').value);
+    const extensions = [...$('p-ext').querySelectorAll('input')].filter((i) => i.checked).map((i) => i.value);
     if (state.editing) {
       const fp = { ...state.editing.fingerprint, os };
       body.group = $('p-group').value.trim(); // allow clearing
-      await api('PATCH', `/profiles/${enc(state.editing.id)}`, { ...body, fingerprint: fp });
+      await api('PATCH', `/profiles/${enc(state.editing.id)}`, { ...body, fingerprint: fp, status: status || null, startPages, bookmarks, ...(state.extensions.length || (state.editing.extensions || []).length ? { extensions } : {}) });
     } else {
       const seed = crypto.getRandomValues(new Uint32Array(1))[0];
       if (proxy === null) delete body.proxy;
+      if (status) body.status = status;
+      if (startPages.length) body.startPages = startPages;
+      if (bookmarks.length) body.bookmarks = bookmarks;
+      if (extensions.length) body.extensions = extensions;
       await api('POST', '/profiles', { ...body, fingerprint: { seed, os } });
     }
     $('dlg').close();
@@ -272,15 +311,294 @@ async function copyCdp() {
   setTimeout(() => { $('cdp-copy').textContent = 'Copy'; }, 1500);
 }
 
-// ---------- wiring ----------
-function setView(trash) {
-  state.trash = trash; state.selected.clear();
-  $('tab-active').setAttribute('aria-pressed', String(!trash));
-  $('tab-trash').setAttribute('aria-pressed', String(trash));
-  $('btn-new').hidden = trash;
-  load();
+// ---------- shared helpers for the extra panels ----------
+const ACTIONS = ['created', 'started', 'stopped', 'renamed', 'trashed', 'restored', 'cookies_imported', 'cookies_exported', 'proxy_changed', 'status_changed', 'tags_changed', 'notes_changed', 'group_changed'];
+function lines(text) { return String(text).split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#')); }
+function say(id, text, isErr) { const n = $(id); n.textContent = text || ''; n.className = isErr ? 'err' : ''; }
+function guard(msgId, fn) { return async () => { try { await fn(); } catch (e) { say(msgId, e.message, true); } }; }
+function brief(v) { if (v === undefined) return ''; const s = JSON.stringify(v); return s.length > 160 ? s.slice(0, 157) + '...' : s; }
+function nameOf(id) { const p = state.profiles.find((x) => x.id === id); return p ? p.name : String(id).slice(0, 8); }
+function simpleTable(headers, rows) {
+  const head = el('tr', null, ...headers.map((h) => el('th', { scope: 'col', text: h })));
+  const body = el('tbody');
+  for (const r of rows) body.append(el('tr', null, ...r.map((c) => (c instanceof Node ? el('td', null, c) : el('td', { text: c == null ? '' : String(c) })))));
+  return el('table', null, el('thead', null, head), body);
+}
+function showTable(containerId, headers, rows, emptyText) {
+  const c = $(containerId);
+  c.replaceChildren(rows.length ? simpleTable(headers, rows) : el('p', { class: 'hint', text: emptyText }));
+}
+async function quietProfiles() {
+  try { state.profiles = (await api('GET', '/profiles')).profiles; } catch { /* keep what we have */ }
 }
 
+// ---------- views ----------
+function showView(v) {
+  state.view = v; state.trash = v === 'trash'; state.selected.clear();
+  for (const t of ['profiles', 'trash', 'history', 'templates', 'audit']) $('tab-' + t).setAttribute('aria-pressed', String(t === v));
+  const prof = v === 'profiles' || v === 'trash';
+  $('app').hidden = !prof;
+  $('view-history').hidden = v !== 'history';
+  $('view-templates').hidden = v !== 'templates';
+  $('view-audit').hidden = v !== 'audit';
+  $('btn-new').hidden = v === 'trash';
+  msg('');
+  if (prof) load();
+  else if (v === 'history') openHistory();
+  else if (v === 'templates') loadTemplates();
+  else loadAudit(false);
+}
+
+// ---------- quick profile ----------
+async function quick() {
+  try {
+    const r = await api('POST', '/profiles/quick', { start: true });
+    await load();
+    msg('Quick profile started. It is wiped when it stops, unless you press Keep.');
+    if (r.run) showCdp(r.profile, r.run.wsEndpoint);
+  } catch (e) { msg(e.message, true); }
+}
+
+// ---------- proxies ----------
+function openProxies() {
+  say('px-msg', ''); $('px-results').replaceChildren();
+  $('px-sel').textContent = state.selected.size + ' profile(s) selected';
+  $('dlg-proxy').showModal();
+}
+function closeProxies() { $('px-text').value = ''; $('px-results').replaceChildren(); $('dlg-proxy').close(); }
+async function pxParse() {
+  const d = await api('POST', '/proxies/parse', { text: $('px-text').value });
+  showTable('px-results', ['Line', 'Proxy', 'Result'], [
+    ...d.proxies.map((x) => [x.line, `${x.proxy.type}://${x.proxy.host}:${x.proxy.port}${x.proxy.username ? ' (auth)' : ''}`, 'valid']),
+    ...d.errors.map((x) => [x.line, '', x.error]),
+  ], 'Nothing to parse.');
+  say('px-msg', `${d.proxies.length} valid, ${d.errors.length} invalid`, d.errors.length > 0);
+}
+async function pxCheck() {
+  const list = lines($('px-text').value);
+  if (!list.length) throw new Error('Paste at least one proxy');
+  if (list.length > 50) throw new Error('At most 50 proxies per check');
+  say('px-msg', 'Checking...');
+  const d = await api('POST', '/proxies/check', { proxies: list });
+  showTable('px-results', ['#', 'Proxy', 'Status', 'Latency', 'Exit IP', 'Country', 'Detail'], d.results.map((r) => [
+    r.index + 1, r.proxy ? `${r.proxy.type}://${maskHost(r.proxy.host)}:${r.proxy.port}` : '', r.ok ? 'working' : 'failed',
+    r.ok ? r.latencyMs + ' ms' : '', r.exitIp || '', r.country || '', r.ok ? '' : r.error || '',
+  ]), 'No results.');
+  say('px-msg', `${d.results.filter((r) => r.ok).length} of ${d.results.length} working`);
+}
+async function pxAssign() {
+  const ids = [...state.selected];
+  if (!ids.length) throw new Error('Select profiles in the table first');
+  const list = lines($('px-text').value);
+  if (!list.length) throw new Error('Paste at least one proxy');
+  const mode = $('px-mode').value;
+  const body = { profileIds: ids, proxies: list, mode, onlyWorking: $('px-working').checked };
+  if (mode === 'everyN') body.n = Math.max(1, Number($('px-n').value) || 1);
+  say('px-msg', 'Assigning...');
+  const d = await api('POST', '/proxies/assign', body);
+  say('px-msg', `Assigned ${d.assigned.length}, without proxy ${d.unassigned.length}, missing ${d.missing.length}${d.failed.length ? ', failed ' + d.failed.length : ''}. Running profiles pick it up on next start.`);
+  await load();
+}
+
+// ---------- bulk import ----------
+function openImport() { say('im-msg', ''); $('im-errors').replaceChildren(); $('dlg-import').showModal(); }
+function closeImport() { $('im-text').value = ''; $('im-file').value = ''; $('dlg-import').close(); }
+async function doImport(dry) {
+  const text = $('im-text').value;
+  if (!text.trim()) throw new Error('Paste or load some text first');
+  const body = { text, dryRun: dry };
+  const d = $('im-delim').value; if (d) body.delimiter = d === 'tab' ? '\t' : d;
+  const dn = $('im-default').value.trim(); if (dn) body.defaultName = dn;
+  const r = await api('POST', '/profiles/import', body);
+  say('im-msg', `${dry ? 'Would create' : 'Created'} ${r.created.length} profile(s); ${r.errors.length} row(s) skipped${r.duplicates.length ? ' (' + r.duplicates.length + ' duplicate names)' : ''}.`, r.errors.length > 0);
+  $('im-errors').replaceChildren(...r.errors.slice(0, 200).map((e) => el('li', { class: 'err', text: `line ${e.line}: ${e.message}` })));
+  if (!dry) await load();
+}
+
+// ---------- cookies ----------
+function openCookies(p) {
+  state.ckProfile = p; $('ck-name').textContent = p.name;
+  $('ck-out').value = ''; $('ck-in').value = ''; say('ck-msg', '');
+  $('dlg-cookies').showModal();
+}
+function closeCookies() { $('ck-out').value = ''; $('ck-in').value = ''; state.ckProfile = null; $('dlg-cookies').close(); }
+async function ckExport() {
+  const d = await api('GET', `/profiles/${enc(state.ckProfile.id)}/cookies?format=${enc($('ck-format').value)}`);
+  $('ck-out').value = d.data;
+  say('ck-msg', `Exported ${d.count} cookie(s).`);
+}
+async function ckImport() {
+  const data = $('ck-in').value;
+  if (!data.trim()) throw new Error('Paste cookies first');
+  const d = await api('POST', `/profiles/${enc(state.ckProfile.id)}/cookies`, { data });
+  $('ck-in').value = '';
+  say('ck-msg', `Imported ${d.imported} cookie(s).`);
+}
+async function ckCopy() {
+  const t = $('ck-out');
+  try { await navigator.clipboard.writeText(t.value); } catch { t.select(); document.execCommand('copy'); }
+  say('ck-msg', 'Copied.');
+}
+
+// ---------- statuses ----------
+async function renderStatuses() {
+  const ul = $('st-list');
+  try {
+    const { statuses } = await api('GET', '/statuses');
+    ul.replaceChildren(...statuses.map((n) => el('li', null,
+      el('span', { text: n }),
+      btn('Rename', guard('st-msg', async () => {
+        const to = (prompt('New name for "' + n + '":', n) || '').trim();
+        if (!to || to === n) return;
+        const r = await api('PATCH', `/statuses/${enc(n)}`, { name: to });
+        say('st-msg', `Renamed; ${r.updated} profile(s) updated.`); await renderStatuses(); await load();
+      })),
+      btn('Delete', guard('st-msg', async () => {
+        if (!confirm(`Delete status "${n}"? It is cleared from profiles that use it.`)) return;
+        const r = await api('DELETE', `/statuses/${enc(n)}`);
+        say('st-msg', `Deleted; cleared on ${r.cleared} profile(s).`); await renderStatuses(); await load();
+      }), 'danger'))));
+    if (!statuses.length) ul.append(el('li', { class: 'hint', text: 'No statuses yet.' }));
+  } catch (e) { ul.replaceChildren(); say('st-msg', e.message, true); }
+}
+
+// ---------- extensions ----------
+async function renderExtensions() {
+  const box = $('ex-list');
+  try {
+    const { extensions } = await api('GET', '/extensions');
+    state.extensions = extensions;
+    box.replaceChildren(...extensions.map((x) => el('div', { class: 'ext' },
+      el('strong', { text: `${x.name} ${x.version}` }), ' ', el('code', { text: x.id }),
+      el('ul', { class: 'plain' }, ...x.warnings.map((w) => el('li', { class: 'warn-' + w.severity, text: `[${w.severity}] ${w.message}` }))),
+      el('div', { class: 'row' },
+        btn('Verify', guard('ex-msg', async () => { const v = await api('GET', `/extensions/${enc(x.id)}/verify`); say('ex-msg', v.ok ? 'Integrity OK.' : 'FAILED: ' + v.problems.join('; '), !v.ok); })),
+        btn('Remove', guard('ex-msg', async () => {
+          if (!confirm(`Remove extension "${x.name}"?`)) return;
+          await api('DELETE', `/extensions/${enc(x.id)}`); say('ex-msg', 'Removed.'); await renderExtensions();
+        }), 'danger')))));
+    if (!extensions.length) box.append(el('p', { class: 'hint', text: 'No extensions installed.' }));
+  } catch (e) { box.replaceChildren(); say('ex-msg', e.message, true); }
+}
+async function installExtension(ev) {
+  ev.preventDefault();
+  try {
+    const r = await api('POST', '/extensions/install', { [$('ex-kind').value]: $('ex-path').value.trim() });
+    $('ex-path').value = '';
+    say('ex-msg', `Installed ${r.extension.name}. Review the warnings below before enabling it in a profile.`);
+    await renderExtensions();
+  } catch (e) { say('ex-msg', e.message, true); }
+}
+
+// ---------- profile password ----------
+function openPw(mode, p) {
+  state.pw = { mode, p };
+  $('pw-name').textContent = p.name;
+  $('pw-title').textContent = mode === 'start' ? 'Password required' : mode === 'set' ? 'Set profile password' : 'Profile password';
+  $('pw-old-label').textContent = mode === 'start' ? 'Profile password' : 'Current password';
+  $('pw-old-wrap').hidden = mode === 'set';
+  $('pw-new-wrap').hidden = mode === 'start';
+  $('pw-old').value = ''; $('pw-new').value = ''; $('pw-err').textContent = '';
+  $('dlg-pw').showModal();
+  (mode === 'set' ? $('pw-new') : $('pw-old')).focus();
+}
+function closePw() { $('pw-old').value = ''; $('pw-new').value = ''; state.pw = null; $('dlg-pw').close(); }
+async function submitPw(ev) {
+  ev.preventDefault();
+  const { mode, p } = state.pw;
+  const oldPw = $('pw-old').value, newPw = $('pw-new').value;
+  try {
+    if (mode === 'start') {
+      const r = await api('POST', `/profiles/${enc(p.id)}/start`, { password: oldPw });
+      closePw(); await load(); showCdp(p, r.wsEndpoint); return;
+    }
+    if (mode === 'change' && !newPw) {
+      if (!confirm('Remove the password from this profile?')) return;
+      await api('POST', `/profiles/${enc(p.id)}/password`, { remove: true, oldPassword: oldPw });
+      closePw(); await load(); msg('Password removed'); return;
+    }
+    await api('POST', `/profiles/${enc(p.id)}/password`, { newPassword: newPw, ...(mode === 'change' ? { oldPassword: oldPw } : {}) });
+    closePw(); await load(); msg('Password set');
+  } catch (e) { $('pw-err').textContent = e.message; }
+}
+
+// ---------- history ----------
+async function openHistory() {
+  await quietProfiles();
+  const sel = $('h-profile'), cur = sel.value;
+  sel.replaceChildren(el('option', { value: '', text: 'All' }), ...state.profiles.map((p) => el('option', { value: p.id, text: p.name })));
+  sel.value = state.profiles.some((p) => p.id === cur) ? cur : '';
+  const as = $('h-action');
+  if (as.options.length < 2) for (const a of ACTIONS) as.append(el('option', { value: a, text: a }));
+  await loadHistory();
+}
+async function loadHistory() {
+  try {
+    const q = new URLSearchParams({ limit: '200' });
+    if ($('h-profile').value) q.set('profileId', $('h-profile').value);
+    if ($('h-action').value) q.set('action', $('h-action').value);
+    const d = await api('GET', '/history?' + q.toString());
+    showTable('h-table', ['Time', 'Profile', 'Action', 'User', 'Details'], [...d.events].reverse().map((e) => [
+      new Date(e.ts).toLocaleString(), nameOf(e.profileId), e.action, e.user, brief(e.details ?? (e.after !== undefined ? { before: e.before, after: e.after } : undefined)),
+    ]), 'No events yet.');
+  } catch (e) { msg(e.message, true); }
+}
+
+// ---------- templates ----------
+async function loadTemplates() {
+  try {
+    const { templates } = await api('GET', '/templates');
+    showTable('t-table', ['Name', 'Name pattern', 'Group', 'Tags', 'Start URLs', 'Actions'], templates.map((t) => [
+      t.name, t.namePattern || '', t.group || '', (t.tags || []).join(', '), (t.startUrls || []).join(' '),
+      el('div', { class: 'rowactions' },
+        btn('Create profiles...', async () => {
+          const n = Number(prompt('How many profiles to create from "' + t.name + '"?', '1'));
+          if (!Number.isInteger(n) || n < 1) return;
+          try {
+            const r = await api('POST', '/profiles/from-template', { templateId: t.id, count: n });
+            msg(`Created ${r.created.length} profile(s)`);
+          } catch (e) { msg(e.message, true); }
+        }),
+        btn('Delete', async () => {
+          if (!confirm(`Delete template "${t.name}"?`)) return;
+          try { await api('DELETE', `/templates/${enc(t.id)}`); await loadTemplates(); } catch (e) { msg(e.message, true); }
+        }, 'danger')),
+    ]), 'No templates yet.');
+  } catch (e) { msg(e.message, true); }
+}
+async function saveTemplate(ev) {
+  ev.preventDefault();
+  $('t-err').textContent = '';
+  try {
+    const body = { name: $('t-name').value.trim(), fingerprint: { os: $('t-os').value } };
+    const pat = $('t-pattern').value.trim(); if (pat) body.namePattern = pat;
+    const g = $('t-group').value.trim(); if (g) body.group = g;
+    const tags = parseTags($('t-tags').value); if (tags.length) body.tags = tags;
+    const urls = lines($('t-urls').value); if (urls.length) body.startUrls = urls;
+    const notes = $('t-notes').value; if (notes) body.notes = notes;
+    await api('POST', '/templates', body);
+    $('tpl-form').reset();
+    await loadTemplates();
+    msg('Template saved');
+  } catch (e) { $('t-err').textContent = e.message; }
+}
+
+// ---------- audit ----------
+async function loadAudit(verify) {
+  const chain = $('a-chain');
+  try {
+    const d = await api('GET', '/audit?limit=200' + (verify ? '&verify=1' : ''));
+    if (d.verify) {
+      chain.textContent = `Hash chain ${d.verify.ok ? 'OK' : 'BROKEN'}: ${d.verify.entries} entries checked${d.verify.reason ? ' (' + d.verify.reason + ')' : ''}${d.verify.brokenAt ? ' at entry ' + d.verify.brokenAt : ''}.`;
+      chain.className = d.verify.ok ? 'ok' : 'err';
+    } else { chain.textContent = `${d.total} entries (not verified yet).`; chain.className = ''; }
+    showTable('a-table', ['#', 'Time', 'Action', 'Profile', 'Detail'], [...d.entries].reverse().map((e) => [
+      e.seq, new Date(e.ts).toLocaleString(), e.action, e.profileId ? nameOf(e.profileId) : '', brief(e.detail),
+    ]), 'The audit log is empty.');
+  } catch (e) { chain.textContent = ''; $('a-table').replaceChildren(); msg(e.message, true); }
+}
+
+// ---------- wiring ----------
 function start() {
   $('login-form').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -291,8 +609,44 @@ function start() {
     enter();
   });
   $('btn-logout').addEventListener('click', logout);
-  $('tab-active').addEventListener('click', () => setView(false));
-  $('tab-trash').addEventListener('click', () => setView(true));
+  for (const t of ['profiles', 'trash', 'history', 'templates', 'audit']) $('tab-' + t).addEventListener('click', () => showView(t));
+  $('btn-quick').addEventListener('click', quick);
+  $('btn-proxies').addEventListener('click', openProxies);
+  $('btn-import').addEventListener('click', openImport);
+  $('btn-statuses').addEventListener('click', async () => { say('st-msg', ''); $('dlg-status').showModal(); await renderStatuses(); });
+  $('btn-ext').addEventListener('click', async () => { say('ex-msg', ''); $('dlg-ext').showModal(); await renderExtensions(); });
+  $('px-parse').addEventListener('click', guard('px-msg', pxParse));
+  $('px-check').addEventListener('click', guard('px-msg', pxCheck));
+  $('px-assign').addEventListener('click', guard('px-msg', pxAssign));
+  $('px-close').addEventListener('click', closeProxies);
+  $('im-dry').addEventListener('click', guard('im-msg', () => doImport(true)));
+  $('im-go').addEventListener('click', guard('im-msg', () => doImport(false)));
+  $('im-close').addEventListener('click', closeImport);
+  $('im-file').addEventListener('change', guard('im-msg', async () => {
+    const f = $('im-file').files[0];
+    if (!f) return;
+    if (f.size > 1000000) throw new Error('File is larger than 1 MB');
+    $('im-text').value = await f.text();
+  }));
+  $('ck-export').addEventListener('click', guard('ck-msg', ckExport));
+  $('ck-import').addEventListener('click', guard('ck-msg', ckImport));
+  $('ck-copy').addEventListener('click', ckCopy);
+  $('ck-close').addEventListener('click', closeCookies);
+  $('dlg-cookies').addEventListener('cancel', () => { $('ck-out').value = ''; $('ck-in').value = ''; });
+  $('st-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try { await api('POST', '/statuses', { name: $('st-name').value.trim() }); $('st-name').value = ''; say('st-msg', 'Added.'); await renderStatuses(); }
+    catch (err) { say('st-msg', err.message, true); }
+  });
+  $('st-close').addEventListener('click', () => $('dlg-status').close());
+  $('ex-form').addEventListener('submit', installExtension);
+  $('ex-close').addEventListener('click', () => $('dlg-ext').close());
+  $('pw-form').addEventListener('submit', submitPw);
+  $('pw-cancel').addEventListener('click', closePw);
+  $('h-refresh').addEventListener('click', loadHistory);
+  $('tpl-form').addEventListener('submit', saveTemplate);
+  $('a-refresh').addEventListener('click', () => loadAudit(false));
+  $('a-verify').addEventListener('click', () => loadAudit(true));
   $('btn-refresh').addEventListener('click', load);
   $('btn-new').addEventListener('click', () => openForm(null));
   $('q').addEventListener('input', render);
@@ -320,8 +674,8 @@ function start() {
 }
 
 function enter() {
-  $('login').hidden = true; $('app').hidden = false; $('btn-logout').hidden = false;
-  load();
+  $('login').hidden = true; $('btn-logout').hidden = false;
+  showView(state.view);
 }
 
 start();

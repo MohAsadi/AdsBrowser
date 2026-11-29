@@ -73,7 +73,7 @@ export class ApiState {
   /** Append a history event; never throws (a history failure must not fail the request). */
   record(input: HistoryInput): void {
     try {
-      this.history.record({ user: 'api', ...input });
+      this.history.record({ ...input, user: input.user ?? 'api' });
       if (this.history.size > HISTORY_MAX) this.history = HistoryLog.load(capEvents(this.history.serialize()));
       this.touch();
     } catch { /* ignore */ }

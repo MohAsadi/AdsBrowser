@@ -15,8 +15,30 @@ node packages/core/dist/main.js                  # prints the UI URL (token in t
 API: `http://127.0.0.1:50400/v1` (Bearer key, loopback only). UI: `http://127.0.0.1:50401`.
 CLI: `node packages/core/dist/cli/bin.js` (`abx`), MCP (stdio): `node packages/core/dist/mcp/bin.js`.
 
-## What is implemented
-Encrypted profile store · coherent fingerprint generator + validator + IP matching · proxy parsing/forwarder (auth stays off the command line)/checker/rotation/assignment · launcher + REST API (CDP endpoint for Selenium/Puppeteer/Playwright) · bulk import, cookies (JSON/Netscape), templates, history, encrypted export bundle · CLI · MCP server (read/readwrite/full) · local web UI · automation layer (CDP client, cookie robot, synchronizer, workflows, scheduler).
+## Status per spec item
+Legend: **Done** = wired into API/CLI/MCP/UI and tested · **Lib** = library only · **Partial** · **Engine** = needs a real patched engine · **No** = not built.
+
+| Item | Status |
+|---|---|
+| Encrypted profile store, isolated data dirs, trash/restore/purge | Done (records encrypted; browser data dirs are plaintext, written by the engine) |
+| Fingerprint generator/validator/IP-match | Done in launcher; **spoofing itself needs a patched engine** (stock Chrome ignores it) |
+| Proxy parse/check/assign/rotation, authenticated forwarder | Done (real-browser tested through forwarder) |
+| Launcher + REST API + CDP endpoint, Selenium/Puppeteer/Playwright | Done (tested vs fake engine and installed Chrome/Edge) |
+| Bulk import (CSV/TSV/TXT), templates, history, cookies JSON/Netscape, encrypted export bundle | Done (no .xlsx; bundle carries records, not live sessions) |
+| Statuses, start pages, quick profiles, per-profile password | Done |
+| Bookmarks | Partial: stored, not yet written into the browser's Bookmarks file |
+| Extensions (local zip/dir, hash pin, warnings, no store) | Done; loading in recent Chrome/headless unverified |
+| Audit log (hash-chained) | Done (truncation detectable only with an external head hash) |
+| CLI, MCP (read/readwrite/full), local web UI | Done (UI is a local web page, not Electron) |
+| Cookie robot, synchronizer, workflows, scheduler | Done vs fake CDP; not exercised against real sites |
+| Stable hashes across restarts, public checkers (Pixelscan/CreepJS/BrowserScan/Iphey), webdriver leak check | **Engine**: unverified |
+| Virtual camera, WebGPU/TLS toggles actually applied | Engine |
+| Cloud sync, teams, billing, cloud phones, mobile apps, certifications | No (out of scope) |
+| CAPTCHA / SMS-code integrations | No (deliberately excluded) |
+
+## Product surface (API `/v1`, CLI, MCP, UI)
+Besides profile CRUD/start/stop the API exposes: `proxies/{parse,check,assign}`, `profiles/import` (CSV/TSV/TXT), `templates` + `profiles/from-template`, `profiles/:id/cookies` (json/netscape/header), `history`, `export` / `import-bundle` (encrypted), `profiles/:id/{robot,workflow,abort}`, `sync/{start,stop}`, `layout/tile`, `schedules`, `statuses`, `extensions` (local zip/dir only, with warnings), `audit?verify=1`, `profiles/quick`, `profiles/:id/{save-regular,password}`.
+Every route keeps the loopback/Bearer/Host/Origin/rate-limit front door; proxy passwords are never returned; templates, history and schedules are stored encrypted (`api-state.bin`). MCP: read = history/templates/statuses/extensions/audit; readwrite adds proxy parse/check, import, cookie export, templates, quick profiles; full adds assign, cookie import, bundles, robot, workflow, sync, layout, schedules, extensions. Profile passwords are never accepted or returned through MCP.
 
 ## What is NOT here (and why)
 - **A real engine.** Detection resistance comes from the engine (patched Chromium), not this shell. Candidates are in `SPEC.md`. Download and vet a binary yourself; the adapter's flag names are provisional until tested against it.
