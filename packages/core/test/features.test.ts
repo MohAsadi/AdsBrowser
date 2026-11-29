@@ -89,11 +89,13 @@ describe('ProfileData extensions + backward compat', () => {
 
 describe('adapters pass start URLs and extensions', () => {
   const spec: LaunchSpec = { profileId: '1', userDataDir: 'd', fingerprint: fp, startUrls: ['https://a.example', 'https://b.example'], extensionDirs: ['C:\\e\\one', 'C:\\e\\two'] };
+  it('stock adapter declares cdp extension loading', () => { expect(new StockChromiumAdapter('x').extensionLoading).toBe('cdp'); });
   for (const [n, ad] of [['stock', new StockChromiumAdapter('x')], ['fingerprint', new FingerprintChromiumAdapter('x')]] as const) {
     it(`${n} adapter`, () => {
       const a = ad.buildLaunchArgs(spec);
       expect(a.slice(-2)).toEqual(['https://a.example', 'https://b.example']);
-      expect(a).toContain('--load-extension=C:\\e\\one,C:\\e\\two');
+      if (ad.extensionLoading === 'cdp') expect(a.some((x) => x.startsWith('--load-extension'))).toBe(false); // loaded via CDP instead
+      else expect(a).toContain('--load-extension=C:\\e\\one,C:\\e\\two');
       const none = ad.buildLaunchArgs({ ...spec, startUrls: undefined, extensionDirs: undefined });
       expect(none[none.length - 1]).toBe('about:blank');
       expect(none.some((x) => x.startsWith('--load-extension'))).toBe(false);

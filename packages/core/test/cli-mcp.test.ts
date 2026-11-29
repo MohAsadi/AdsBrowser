@@ -32,7 +32,8 @@ beforeAll(async () => {
       const echo = () => send(200, { echo: { method: req.method, path: url.pathname, query: url.search, body }, proxy: { host: 'h', password: 'leaky-secret' } });
       if (r && r !== 'profiles') return echo();
       if (r === 'profiles' && ['import', 'quick', 'from-template'].includes(id)) return echo();
-      if (r === 'profiles' && ['cookies', 'robot', 'workflow', 'abort', 'password', 'save-regular'].includes(action)) return echo();
+      if (r === 'profiles' && action === 'localstorage' && req.method === 'GET') return send(200, { count: 2, entries: [{ origin: 'https://a.test', items: { k: 'v', password: 'raw-ls-value' } }], seen: calls[calls.length - 1] });
+      if (r === 'profiles' && ['cookies', 'localstorage', 'robot', 'workflow', 'abort', 'password', 'save-regular'].includes(action)) return echo();
       if (!id) {
         if (req.method === 'GET') return send(200, { profiles: [...profiles.values()] });
         const p = { id: 'p' + (profiles.size + 1), tags: [], ...body }; profiles.set(p.id, p); return send(201, p);
@@ -149,7 +150,7 @@ describe('MCP', () => {
   });
   it('tools/list per access level', async () => {
     const read = await names('read');
-    expect(read).toEqual(['get_audit_log', 'get_profile', 'list_extensions', 'list_history', 'list_profiles', 'list_statuses', 'list_templates', 'profile_state', 'sync_status', 'verify_extension']);
+    expect(read).toEqual(['get_audit_log', 'get_profile', 'get_settings', 'list_extensions', 'list_history', 'list_profiles', 'list_rotations', 'list_statuses', 'list_templates', 'profile_state', 'sync_status', 'verify_extension']);
     const rw = await names('readwrite');
     expect(rw).toContain('start_profile'); expect(rw).toContain('update_profile'); expect(rw).not.toContain('purge_profile');
     expect(await names('full')).toContain('purge_profile');
@@ -248,6 +249,128 @@ describe('CLI: feature commands', () => {
     expect((await run(['extensions', 'install'])).code).toBe(EXIT.USAGE);
     await run(['audit', '--verify', '--limit', '3']);
     expect(last()).toBe('GET /v1/audit?verify=1&limit=3');
+  });
+});
+
+describe('CLI: settings, rotations, change-ip, localstorage', () => {
+  const last = () => calls[calls.length - 1]!;
+  const body = async (argv: string[], files: Record<string, string> = {}, env: Record<string, string> = {}) => {
+    const fs = { files, written: {} as Record<string, string> };
+    const r = await run(['--json', ...argv], client(), env, fs);
+    expect(r.code, r.err).toBe(0);
+    return { r, fs, echo: JSON.parse(r.out).echo };
+  };
+  it('settings get / set (valued on|off flags, strict)', async () => {
+    expect((await body(['settings', 'get'])).echo).toMatchObject({ method: 'GET', path: '/v1/settings' });
+    expect((await body(['settings', 'set', '--one-by-one', 'on', '--trash-days', '0'])).echo).toMatchObject({ method: 'PATCH', path: '/v1/settings', body: { oneByOne: true, trashRetentionDays: 0 } });
+    expect((await body(['settings', 'set', '--one-by-one', 'off'])).echo.body).toEqual({ oneByOne: false });
+    expect((await body(['settings', 'set', '--trash-days', '45'])).echo.body).toEqual({ trashRetentionDays: 45 });
+    for (const bad of [['settings', 'set'], ['settings', 'set', '--one-by-one', 'maybe'], ['settings', 'set', '--trash-days', '-1'], ['settings', 'set', '--trash-days', 'x'], ['settings', 'bogus'], ['settings']]) {
+      expect((await run(bad)).code, bad.join(' ')).toBe(EXIT.USAGE);
+    }
+    const human = await run(['settings', 'get']);
+    expect(human.code).toBe(0);
+  });
+  it('rotations add/list/remove: URL only from env or --change-url, exactly one target', async () => {
+    const env = { ABX_CHANGE_IP_URL: 'https://prov.test/r?t=abc' };
+    expect((await body(['rotations', 'add', '--profile', 'p1', '--interval', '300'], {}, env)).echo.body).toEqual({ changeIpUrl: 'https://prov.test/r?t=abc', profileId: 'p1', intervalSec: 300 });
+    expect((await body(['rotations', 'add', '--proxy', 'gate.test:7000', '--change-url', 'https://x.test/y'])).echo.body).toEqual({ changeIpUrl: 'https://x.test/y', proxy: { host: 'gate.test', port: 7000 } });
+    expect((await body(['rotations', 'add', '--proxy', '[::1]:7000'], {}, env)).echo.body.proxy).toEqual({ host: '::1', port: 7000 });
+    expect((await run(['rotations', 'add', '--profile', 'p1'])).code).toBe(EXIT.USAGE);                       // no URL
+    expect((await run(['rotations', 'add', '--profile', 'p1', '--proxy', 'a:1'], client(), env)).code).toBe(EXIT.USAGE); // both
+    expect((await run(['rotations', 'add'], client(), env)).code).toBe(EXIT.USAGE);                          // neither
+    expect((await run(['rotations', 'add', '--proxy', 'nohostport'], client(), env)).code).toBe(EXIT.USAGE);
+    expect((await run(['rotations', 'list'])).out).toBe('(no rotations)');
+    expect((await body(['rotations', 'remove', 'r1'])).echo).toMatchObject({ method: 'DELETE', path: '/v1/rotations/r1' });
+    expect((await run(['rotations', 'remove'])).code).toBe(EXIT.USAGE);
+    expect((await run(['rotations', 'zzz'])).code).toBe(EXIT.USAGE);
+  });
+  it('proxies change-ip', async () => {
+    expect((await body(['proxies', 'change-ip', '--rotation', 'r1'])).echo).toMatchObject({ method: 'POST', path: '/v1/proxies/change-ip', body: { rotationId: 'r1' } });
+    expect((await body(['proxies', 'change-ip', '--profile', 'p1'])).echo.body).toEqual({ profileId: 'p1' });
+    expect((await run(['proxies', 'change-ip'])).code).toBe(EXIT.USAGE);
+    expect((await run(['proxies', 'change-ip', '--rotation', 'a', '--profile', 'b'])).code).toBe(EXIT.USAGE);
+  });
+  it('localstorage export to file / stdout, import from file in both shapes', async () => {
+    const fs = { files: {} as Record<string, string>, written: {} as Record<string, string> };
+    const ex = await run(['localstorage', 'export', 'p1', '--origins', 'https://a.test,https://b.test', '--out', 'o.json'], client(), {}, fs);
+    expect(ex.code, ex.err).toBe(0);
+    expect(last()).toBe('GET /v1/profiles/p1/localstorage?origins=https%3A%2F%2Fa.test%2Chttps%3A%2F%2Fb.test');
+    expect(fs.written['o.json']).toContain('raw-ls-value'); // the export file holds the real data
+    expect(ex.out).not.toContain('raw-ls-value');
+    const so = await run(['localstorage', 'export', 'p1', '--origins', 'https://a.test']);
+    expect(so.out).toContain('raw-ls-value');                // raw on stdout: this is the export
+    const entries = [{ origin: 'https://a.test', items: { k: 'v' } }];
+    expect((await body(['localstorage', 'import', 'p1', '--file', 'a.json'], { 'a.json': JSON.stringify(entries) })).echo).toMatchObject({ method: 'POST', path: '/v1/profiles/p1/localstorage', body: { entries } });
+    expect((await body(['localstorage', 'import', 'p1', '--file', 'a.json'], { 'a.json': JSON.stringify({ entries }) })).echo.body).toEqual({ entries });
+    for (const [argv, files] of [
+      [['localstorage', 'export', 'p1'], {}], [['localstorage', 'import', 'p1'], {}], [['localstorage', 'import', 'p1', '--file', 'x'], { x: 'not json' }],
+      [['localstorage', 'import', 'p1', '--file', 'x'], { x: '{"a":1}' }], [['localstorage', 'import', 'p1', '--file', 'missing'], {}], [['localstorage', 'zzz'], {}],
+    ] as Array<[string[], Record<string, string>]>) {
+      expect((await run(argv, client(), {}, { files, written: {} })).code, argv.join(' ')).toBe(EXIT.USAGE);
+    }
+  });
+});
+
+describe('MCP: settings, rotation and localStorage tools', () => {
+  const rpc = (s: ReturnType<typeof createMcpServer>, name: string, args: any = {}) =>
+    s.handle({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) as Promise<any>;
+  const lvl = (a: 'read' | 'readwrite' | 'full') => createMcpServer({ client: client(), access: a });
+  const last = () => calls[calls.length - 1]!;
+  it('levels: get_settings/list_rotations read; export_local_storage readwrite; the rest full', () => {
+    for (const t of ['get_settings', 'list_rotations']) for (const a of ['read', 'readwrite', 'full'] as const) expect(lvl(a).toolNames()).toContain(t);
+    expect(lvl('read').toolNames()).not.toContain('export_local_storage');
+    expect(lvl('readwrite').toolNames()).toContain('export_local_storage');
+    for (const t of ['set_settings', 'add_rotation', 'remove_rotation', 'change_ip', 'import_local_storage']) {
+      expect(lvl('full').toolNames()).toContain(t);
+      expect(lvl('readwrite').toolNames()).not.toContain(t);
+      expect(lvl('read').toolNames()).not.toContain(t);
+    }
+  });
+  it('lower levels cannot call them and nothing reaches the API', async () => {
+    const before = calls.length;
+    for (const [a, list] of [['read', ['set_settings', 'add_rotation', 'remove_rotation', 'change_ip', 'import_local_storage', 'export_local_storage']], ['readwrite', ['set_settings', 'add_rotation', 'remove_rotation', 'change_ip', 'import_local_storage']]] as const) {
+      for (const t of list) expect((await rpc(lvl(a), t, { id: 'p1', changeIpUrl: 'https://x.test', oneByOne: true, origins: ['https://a.test'], entries: [] })).error, `${a}:${t}`).toBeDefined();
+    }
+    expect(calls.length).toBe(before);
+  });
+  it('get_settings / set_settings forward only whitelisted fields; empty set is refused', async () => {
+    await rpc(lvl('read'), 'get_settings');
+    expect(last()).toBe('GET /v1/settings');
+    const r = await rpc(lvl('full'), 'set_settings', { oneByOne: true, trashRetentionDays: 7, allowPrivateChangeIp: true, evil: 1 });
+    expect(JSON.parse(r.result.content[0].text).echo).toMatchObject({ method: 'PATCH', body: { oneByOne: true, trashRetentionDays: 7 } });
+    expect(JSON.parse(r.result.content[0].text).echo.body).not.toHaveProperty('allowPrivateChangeIp'); // operator-only flag can't even be forwarded
+    const before = calls.length;
+    expect((await rpc(lvl('full'), 'set_settings', {})).result.isError).toBe(true);
+    expect((await rpc(lvl('full'), 'set_settings', { evil: 1 })).result.isError).toBe(true);
+    expect(calls.length).toBe(before);
+  });
+  it('rotation tools and change_ip forward whitelisted fields; results are redacted', async () => {
+    const full = lvl('full');
+    const add = await rpc(full, 'add_rotation', { profileId: 'p1', changeIpUrl: 'https://prov.test/r', intervalSec: 120, evil: 1 });
+    expect(JSON.parse(add.result.content[0].text).echo.body).toEqual({ profileId: 'p1', changeIpUrl: 'https://prov.test/r', intervalSec: 120 });
+    expect(add.result.content[0].text).not.toContain('leaky-secret');
+    expect((await rpc(full, 'add_rotation', { profileId: 'p1' })).result.isError).toBe(true);
+    await rpc(lvl('read'), 'list_rotations'); expect(last()).toBe('GET /v1/rotations');
+    await rpc(full, 'remove_rotation', { id: 'r1' }); expect(last()).toBe('DELETE /v1/rotations/r1');
+    expect((await rpc(full, 'remove_rotation', {})).result.isError).toBe(true);
+    const ci = await rpc(full, 'change_ip', { rotationId: 'r1', url: 'http://169.254.169.254/' });
+    expect(JSON.parse(ci.result.content[0].text).echo.body).toEqual({ rotationId: 'r1' }); // no ad-hoc URL can be passed through
+  });
+  it('local storage tools: export is untrusted data, import validates input shape', async () => {
+    const tools = (await (lvl('full').handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) as Promise<any>)).result.tools;
+    expect(tools.find((t: any) => t.name === 'export_local_storage').description).toMatch(/untrusted/);
+    expect(tools.find((t: any) => t.name === 'add_rotation').description).toMatch(/private/);
+    const ex = await rpc(lvl('readwrite'), 'export_local_storage', { id: 'p1', origins: ['https://a.test', 'https://b.test'] });
+    expect(ex.result.isError).toBeUndefined();
+    expect(last()).toBe('GET /v1/profiles/p1/localstorage?origins=https%3A%2F%2Fa.test%2Chttps%3A%2F%2Fb.test');
+    expect(ex.result.content[0].text).not.toContain('raw-ls-value'); // redact() masks password-named keys in tool output
+    expect((await rpc(lvl('readwrite'), 'export_local_storage', { id: 'p1' })).result.isError).toBe(true);
+    expect((await rpc(lvl('readwrite'), 'export_local_storage', { id: 'p1', origins: [] })).result.isError).toBe(true);
+    const imp = await rpc(lvl('full'), 'import_local_storage', { id: 'p1', entries: [{ origin: 'https://a.test', items: { k: 'v' } }], evil: 1 });
+    expect(JSON.parse(imp.result.content[0].text).echo.body).toEqual({ entries: [{ origin: 'https://a.test', items: { k: 'v' } }] });
+    expect((await rpc(lvl('full'), 'import_local_storage', { id: 'p1', entries: 'x' })).result.isError).toBe(true);
+    expect((await rpc(lvl('full'), 'import_local_storage', { entries: [] })).result.isError).toBe(true);
   });
 });
 

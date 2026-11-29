@@ -40,9 +40,9 @@ export function startUrlArgs(spec: LaunchSpec): string[] {
 }
 
 /**
- * `--load-extension` args. NOTE: recent branded Chrome (137+) ignores --load-extension unless
- * DisableLoadExtensionCommandLineSwitch is disabled (added below); old headless mode never loaded
- * extensions and --headless=new support varies by build — verify against the vetted engine binary.
+ * `--load-extension` args (EngineAdapter.extensionLoading === 'flag'). Live-tested on this machine (Chrome 158,
+ * Edge 158, headless=new): branded Chrome IGNORES this flag (even with DisableLoadExtensionCommandLineSwitch
+ * disabled) -> the stock adapter uses CDP `Extensions.loadUnpacked` instead. Edge honours the flag.
  */
 export function extensionArgs(spec: LaunchSpec): string[] {
   const dirs = spec.extensionDirs ?? [];
@@ -53,6 +53,12 @@ export function extensionArgs(spec: LaunchSpec): string[] {
 
 export interface EngineAdapter {
   readonly id: string;
+  /**
+   * How verified extensions get into the browser. 'flag' (default): --load-extension from buildLaunchArgs
+   * (Chromium, fingerprint-chromium). 'cdp': the adapter does NOT pass the flag; the Launcher calls
+   * `Extensions.loadUnpacked` on the browser websocket right after startup (installed branded Chrome ignores the flag).
+   */
+  readonly extensionLoading?: 'flag' | 'cdp';
   /** Absolute path to the engine binary, or null if not installed. */
   locate(): Promise<string | null>;
   version(binary: string): Promise<string>;

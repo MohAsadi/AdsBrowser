@@ -156,6 +156,7 @@ function row(p) {
       actions.append(btn('Stop', () => act(() => api('POST', `/profiles/${enc(p.id)}/stop`, {}), 'Stopped')));
       actions.append(btn('CDP', () => showCdp(p, st.wsEndpoint)));
       actions.append(btn('Cookies', () => openCookies(p)));
+      actions.append(btn('Storage', () => openLs(p)));
     } else {
       actions.append(btn('Start', async () => {
         if (p.passwordProtected) return openPw('start', p);
@@ -312,7 +313,7 @@ async function copyCdp() {
 }
 
 // ---------- shared helpers for the extra panels ----------
-const ACTIONS = ['created', 'started', 'stopped', 'renamed', 'trashed', 'restored', 'cookies_imported', 'cookies_exported', 'proxy_changed', 'status_changed', 'tags_changed', 'notes_changed', 'group_changed'];
+const ACTIONS = ['created', 'started', 'stopped', 'renamed', 'trashed', 'restored', 'cookies_imported', 'cookies_exported', 'localstorage_imported', 'localstorage_exported', 'proxy_changed', 'status_changed', 'tags_changed', 'notes_changed', 'group_changed'];
 function lines(text) { return String(text).split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#')); }
 function say(id, text, isErr) { const n = $(id); n.textContent = text || ''; n.className = isErr ? 'err' : ''; }
 function guard(msgId, fn) { return async () => { try { await fn(); } catch (e) { say(msgId, e.message, true); } }; }
@@ -438,6 +439,110 @@ async function ckCopy() {
   const t = $('ck-out');
   try { await navigator.clipboard.writeText(t.value); } catch { t.select(); document.execCommand('copy'); }
   say('ck-msg', 'Copied.');
+}
+
+// ---------- local storage ----------
+function closeLs() { $('ls-out').value = ''; $('ls-in').value = ''; state.lsProfile = null; $('dlg-ls').close(); }
+function openLs(p) {
+  state.lsProfile = p; $('ls-name').textContent = p.name;
+  $('ls-out').value = ''; $('ls-in').value = ''; say('ls-msg', '');
+  $('dlg-ls').showModal();
+}
+async function lsExport() {
+  const origins = lines($('ls-origins').value);
+  if (!origins.length) throw new Error('Enter at least one origin');
+  if (origins.length > 20) throw new Error('At most 20 origins');
+  const d = await api('GET', `/profiles/${enc(state.lsProfile.id)}/localstorage?origins=${enc(origins.join(','))}`);
+  $('ls-out').value = JSON.stringify(d.entries, null, 2);
+  say('ls-msg', `Exported ${d.count} item(s) from ${d.entries.length} origin(s).`);
+}
+async function lsImport() {
+  const text = $('ls-in').value;
+  if (!text.trim()) throw new Error('Paste local storage JSON first');
+  let v;
+  try { v = JSON.parse(text); } catch { throw new Error('Not valid JSON'); }
+  const entries = Array.isArray(v) ? v : v && typeof v === 'object' ? v.entries : null;
+  if (!Array.isArray(entries)) throw new Error('Expected an array of {origin, items}');
+  const d = await api('POST', `/profiles/${enc(state.lsProfile.id)}/localstorage`, { entries });
+  $('ls-in').value = '';
+  say('ls-msg', `Imported ${d.imported} item(s) into ${d.origins} origin(s).`);
+}
+async function lsCopy() {
+  const t = $('ls-out');
+  try { await navigator.clipboard.writeText(t.value); } catch { t.select(); document.execCommand('copy'); }
+  say('ls-msg', 'Copied.');
+}
+
+// ---------- settings + proxy rotation ----------
+async function openSettings() {
+  say('se-msg', '');
+  $('dlg-settings').showModal();
+  await loadSettings();
+  await quietProfiles();
+  $('rot-profile').replaceChildren(...state.profiles.map((p) => el('option', { value: p.id, text: p.name })));
+  await renderRotations();
+}
+async function loadSettings() {
+  try {
+    const s = await api('GET', '/settings');
+    state.settings = s;
+    $('se-onebyone').checked = s.oneByOne === true;
+    $('se-trash').value = String(s.trashRetentionDays);
+    $('se-private').textContent = s.allowPrivateChangeIp
+      ? 'Change-IP URLs may target private/LAN addresses (enabled by the operator at startup).'
+      : 'Change-IP URLs may not target private, loopback or internal addresses (set ABX_ALLOW_PRIVATE_CHANGE_IP=1 at startup to change; not possible from here).';
+  } catch (e) { say('se-msg', e.message, true); }
+}
+async function saveSettings(ev) {
+  ev.preventDefault();
+  try {
+    const days = Number($('se-trash').value);
+    if (!Number.isInteger(days) || days < 0 || days > 3650) throw new Error('Days must be a whole number from 0 to 3650');
+    const cur = state.settings ? state.settings.trashRetentionDays : 0;
+    if (days > 0 && (cur === 0 || days < cur) && !confirm(`Trashed profiles older than ${days} day(s) will be PERMANENTLY deleted (including their data) within the hour. Continue?`)) return;
+    state.settings = await api('PATCH', '/settings', { oneByOne: $('se-onebyone').checked, trashRetentionDays: days });
+    say('se-msg', 'Settings saved.');
+  } catch (e) { say('se-msg', e.message, true); }
+}
+function rotTarget(r) { return r.profileId ? 'Profile: ' + nameOf(r.profileId) : 'Proxy: ' + r.proxy.host + ':' + r.proxy.port; }
+async function renderRotations() {
+  try {
+    const { rotations } = await api('GET', '/rotations');
+    showTable('rot-list', ['Target', 'URL', 'Every', 'Next', 'Last result', 'Actions'], rotations.map((r) => [
+      rotTarget(r), r.changeIpUrl, r.intervalSec ? r.intervalSec + ' s' : 'manual', r.nextRotationAt ? new Date(r.nextRotationAt).toLocaleString() : '',
+      r.lastResult ? (r.lastResult.ok ? 'ok (HTTP ' + r.lastResult.status + ')' : 'failed: ' + (r.lastResult.error || '')) + ' at ' + new Date(r.lastResult.at).toLocaleTimeString() : '',
+      el('div', { class: 'rowactions' },
+        btn('Change IP now', guard('se-msg', async () => {
+          say('se-msg', 'Calling...');
+          const d = await api('POST', '/proxies/change-ip', { rotationId: r.id });
+          say('se-msg', 'Change-IP request succeeded (HTTP ' + d.status + ').'); await renderRotations();
+        })),
+        btn('Remove', guard('se-msg', async () => {
+          if (!confirm('Remove this rotation?')) return;
+          await api('DELETE', '/rotations/' + enc(r.id)); say('se-msg', 'Removed.'); await renderRotations();
+        }), 'danger')),
+    ]), 'No rotations configured.');
+  } catch (e) { $('rot-list').replaceChildren(); say('se-msg', e.message, true); }
+}
+async function addRotation(ev) {
+  ev.preventDefault();
+  try {
+    const body = { changeIpUrl: $('rot-url').value.trim() };
+    if ($('rot-kind').value === 'profile') {
+      if (!$('rot-profile').value) throw new Error('Choose a profile');
+      body.profileId = $('rot-profile').value;
+    } else {
+      const [host, port] = splitHostPort($('rot-proxy').value.trim());
+      if (!host || !/^\d{1,5}$/.test(port)) throw new Error('Proxy must be host:port');
+      body.proxy = { host, port: Number(port) };
+    }
+    const iv = $('rot-interval').value.trim();
+    if (iv) body.intervalSec = Number(iv);
+    await api('POST', '/rotations', body);
+    $('rot-url').value = ''; $('rot-interval').value = '';
+    say('se-msg', 'Rotation added.');
+    await renderRotations();
+  } catch (e) { say('se-msg', e.message, true); }
 }
 
 // ---------- statuses ----------
@@ -614,6 +719,16 @@ function start() {
   $('btn-proxies').addEventListener('click', openProxies);
   $('btn-import').addEventListener('click', openImport);
   $('btn-statuses').addEventListener('click', async () => { say('st-msg', ''); $('dlg-status').showModal(); await renderStatuses(); });
+  $('btn-settings').addEventListener('click', openSettings);
+  $('se-form').addEventListener('submit', saveSettings);
+  $('se-close').addEventListener('click', () => { $('rot-url').value = ''; $('dlg-settings').close(); });
+  $('rot-form').addEventListener('submit', addRotation);
+  $('rot-kind').addEventListener('change', () => { const pr = $('rot-kind').value === 'profile'; $('rot-profile-wrap').hidden = !pr; $('rot-proxy-wrap').hidden = pr; });
+  $('ls-export').addEventListener('click', guard('ls-msg', lsExport));
+  $('ls-import').addEventListener('click', guard('ls-msg', lsImport));
+  $('ls-copy').addEventListener('click', lsCopy);
+  $('ls-close').addEventListener('click', closeLs);
+  $('dlg-ls').addEventListener('cancel', () => { $('ls-out').value = ''; $('ls-in').value = ''; });
   $('btn-ext').addEventListener('click', async () => { say('ex-msg', ''); $('dlg-ext').showModal(); await renderExtensions(); });
   $('px-parse').addEventListener('click', guard('px-msg', pxParse));
   $('px-check').addEventListener('click', guard('px-msg', pxCheck));

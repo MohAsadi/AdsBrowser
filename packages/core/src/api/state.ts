@@ -19,6 +19,23 @@ export type StoredTask =
 
 export interface StoredSchedule { id: string; name?: string; schedule: Schedule; task: StoredTask; createdAt: number }
 
+/** Operator-tunable settings; only explicitly set keys are stored (the rest fall back to startup defaults). */
+export interface StoredSettings { oneByOne?: boolean; trashRetentionDays?: number }
+
+/**
+ * A change-IP rotation. Exactly one of `profileId` / `proxy` identifies what it belongs to.
+ * `changeIpUrl` is a secret (providers put tokens in it): it is stored only in the encrypted state file and
+ * never returned, logged or audited (views show host only).
+ */
+export interface StoredRotation {
+  id: string;
+  profileId?: string;
+  proxy?: { host: string; port: number };
+  changeIpUrl: string;
+  intervalSec?: number;
+  createdAt: number;
+}
+
 export interface ApiStateOptions { dir?: string; password?: string }
 
 const MAGIC = Buffer.from('ABXS');
@@ -35,6 +52,8 @@ export class ApiState {
   templates = new TemplateStore();
   history = new HistoryLog();
   schedules = new Map<string, StoredSchedule>();
+  rotations = new Map<string, StoredRotation>();
+  settings: StoredSettings = {};
   private file?: string;
   private key?: Buffer;
   private salt?: Buffer;
@@ -65,6 +84,20 @@ export class ApiState {
     if (d?.v !== 1) throw new Error('unsupported state file');
     this.templates = TemplateStore.load(d.templates);
     this.history = HistoryLog.load(capEvents(d.history));
+    // v1 files written before settings/rotations existed simply lack these fields.
+    const st = d.settings;
+    if (st && typeof st === 'object') {
+      if (typeof st.oneByOne === 'boolean') this.settings.oneByOne = st.oneByOne;
+      if (Number.isInteger(st.trashRetentionDays) && st.trashRetentionDays >= 0 && st.trashRetentionDays <= 3650) this.settings.trashRetentionDays = st.trashRetentionDays;
+    }
+    for (const r of Array.isArray(d.rotations) ? d.rotations : []) {
+      if (r && typeof r.id === 'string' && typeof r.changeIpUrl === 'string' && typeof r.createdAt === 'number'
+        && ((typeof r.profileId === 'string') !== (r.proxy !== undefined))
+        && (r.proxy === undefined || (typeof r.proxy.host === 'string' && Number.isInteger(r.proxy.port)))
+        && (r.intervalSec === undefined || (Number.isFinite(r.intervalSec) && r.intervalSec >= 60 && r.intervalSec <= 86400))) {
+        this.rotations.set(r.id, { id: r.id, changeIpUrl: r.changeIpUrl, createdAt: r.createdAt, ...(r.profileId !== undefined ? { profileId: r.profileId } : {}), ...(r.proxy ? { proxy: { host: r.proxy.host, port: r.proxy.port } } : {}), ...(r.intervalSec !== undefined ? { intervalSec: Math.floor(r.intervalSec) } : {}) });
+      }
+    }
     for (const s of Array.isArray(d.schedules) ? d.schedules : []) {
       if (s && typeof s.id === 'string' && s.schedule && s.task) this.schedules.set(s.id, s as StoredSchedule);
     }
@@ -93,7 +126,7 @@ export class ApiState {
     if (!this.file || !this.key || !this.salt || !this.dirty) return;
     this.dirty = false;
     try {
-      const payload = JSON.stringify({ v: 1, templates: this.templates.serialize(), history: this.history.serialize(), schedules: [...this.schedules.values()] });
+      const payload = JSON.stringify({ v: 1, templates: this.templates.serialize(), history: this.history.serialize(), schedules: [...this.schedules.values()], rotations: [...this.rotations.values()], settings: this.settings });
       const tmp = this.file + '.tmp';
       writeFileSync(tmp, Buffer.concat([MAGIC, this.salt, encrypt(this.key, payload)]), { mode: 0o600 });
       renameSync(tmp, this.file);

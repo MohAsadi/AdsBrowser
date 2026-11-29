@@ -85,16 +85,19 @@ describe('feature panels', () => {
   it('ships the panels, builds DOM with textContent only, and only talks to the /api proxy', async () => {
     const html = (await call('GET', '/')).text;
     const js = (await call('GET', '/app.js')).text;
-    for (const id of ['dlg-proxy', 'dlg-import', 'dlg-cookies', 'dlg-status', 'dlg-ext', 'dlg-pw', 'view-history', 'view-templates', 'view-audit', 'btn-quick', 'a-verify', 'p-startpages', 'p-bookmarks', 'p-status', 'p-ext']) {
+    for (const id of ['dlg-proxy', 'dlg-import', 'dlg-cookies', 'dlg-status', 'dlg-ext', 'dlg-pw', 'view-history', 'view-templates', 'view-audit', 'btn-quick', 'a-verify', 'p-startpages', 'p-bookmarks', 'p-status', 'p-ext', 'dlg-settings', 'btn-settings', 'se-onebyone', 'se-trash', 'rot-form', 'dlg-ls']) {
       expect(html, id).toContain(`id="${id}"`);
     }
-    for (const route of ['/proxies/parse', '/proxies/check', '/proxies/assign', '/profiles/import', '/templates', '/history', '/audit', '/statuses', '/extensions', '/profiles/quick', '/save-regular', '/password', '/cookies']) {
+    for (const route of ['/proxies/parse', '/proxies/check', '/proxies/assign', '/profiles/import', '/templates', '/history', '/audit', '/statuses', '/extensions', '/profiles/quick', '/save-regular', '/password', '/cookies', '/settings', '/rotations', '/proxies/change-ip', '/localstorage']) {
       expect(js, route).toContain(route);
     }
     expect(js).not.toMatch(/fetch\(\s*['"`]https?:/);
     expect(js).not.toMatch(/\.(innerHTML|outerHTML)|insertAdjacentHTML|document\.write|eval\(|new Function/);
     expect(js).not.toMatch(/localStorage/); // secrets (cookies, passwords) are never persisted by the UI
     expect(html).not.toMatch(/<input[^>]*type="password"[^>]*value=/i);
+    // the change-IP URL is a secret: its field is a password input and is cleared after use
+    expect(html).toMatch(/<input id="rot-url" type="password"/);
+    expect(js).toContain("$('rot-url').value = ''");
   });
   it('forwards the new feature routes through the proxy with the key injected', async () => {
     seen = [];

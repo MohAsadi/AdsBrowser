@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { extensionArgs, startUrlArgs, type EngineAdapter, type LaunchSpec } from './adapter.js';
+import { startUrlArgs, type EngineAdapter, type LaunchSpec } from './adapter.js';
 
 /** Standard install locations of Chromium-based browsers on Windows. */
 export function findStockBrowser(): string | null {
@@ -15,6 +15,8 @@ export function findStockBrowser(): string | null {
  */
 export class StockChromiumAdapter implements EngineAdapter {
   readonly id = 'stock-chromium';
+  /** Branded Chrome ignores --load-extension; Extensions.loadUnpacked over CDP works on Chrome and Edge (live-tested). */
+  readonly extensionLoading = 'cdp' as const;
   constructor(private readonly binaryPath: string | null = findStockBrowser()) {}
   async locate() { return this.binaryPath && existsSync(this.binaryPath) ? this.binaryPath : null; }
   async version() { return 'stock'; }
@@ -29,7 +31,6 @@ export class StockChromiumAdapter implements EngineAdapter {
     if (fp.languages?.length) args.push(`--lang=${fp.languages[0]}`);
     if (spec.headless) args.push('--headless=new');
     if (spec.proxy) args.push(`--proxy-server=${spec.proxy.type}://${spec.proxy.host}:${spec.proxy.port}`);
-    args.push(...extensionArgs(spec));
     args.push(...startUrlArgs(spec)); // URLs last
     return args;
   }

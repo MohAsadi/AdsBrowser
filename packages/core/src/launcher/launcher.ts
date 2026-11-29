@@ -7,6 +7,8 @@ import { LocalForwarder } from '../proxy/index.js';
 import type { ProfileStore, ProfileData, Profile } from '../store/profileStore.js';
 import type { AuditSink } from '../features/audit.js';
 import type { ExtensionResolver } from '../features/extensions.js';
+import { applyBookmarks } from '../features/bookmarks.js';
+import { CdpClient } from '../automation/cdp.js';
 
 export interface LauncherOptions {
   store: ProfileStore;
@@ -112,6 +114,12 @@ export class Launcher {
       catch (e) { await entry.forwarder?.stop(); throw new LauncherError('start_failed', (e as Error).message); }
     }
 
+    // Bookmarks: written into Default/Bookmarks before the browser starts (never fatal).
+    try { applyBookmarks(this.opts.store.userDataDir(profileId), profile.bookmarks); }
+    catch (e) { this.opts.audit?.record('launch.bookmarks_failed', { profileId, error: (e as Error).message }); }
+
+    // CDP extension loading: start on about:blank, load, then open the start pages so content scripts apply.
+    const cdpExt = !!extensionDirs?.length && this.opts.adapter.extensionLoading === 'cdp';
     const args = [
       ...(this.opts.spawnPrefixArgs ?? []),
       ...this.opts.adapter.buildLaunchArgs({
@@ -121,7 +129,7 @@ export class Launcher {
         proxy,
         headless: o.headless,
         remoteDebuggingPort: port,
-        startUrls: profile.startPages,
+        startUrls: cdpExt ? undefined : profile.startPages,
         extensionDirs,
       }),
     ];
@@ -151,9 +159,33 @@ export class Launcher {
       this.opts.audit?.record('launch.fail', { profileId, error: spawnErr?.message ?? 'no debugging endpoint' });
       throw new LauncherError('start_failed', spawnErr ? `Failed to spawn engine: ${spawnErr.message}` : 'Engine did not expose a debugging endpoint');
     }
+    if (cdpExt) {
+      try { await this.loadExtensionsViaCdp(ws, extensionDirs!, profile.startPages); }
+      catch (e) {
+        await this.kill(entry);
+        await entry.forwarder?.stop();
+        this.entries.delete(profileId);
+        this.opts.audit?.record('launch.fail', { profileId, error: 'extension load failed: ' + (e as Error).message });
+        throw new LauncherError('start_failed', 'Could not load extensions: ' + (e as Error).message);
+      }
+    }
     this.opts.audit?.record('launch.start', { profileId, pid: child.pid, port, headless: !!o.headless, extensions: extensionDirs?.length ?? 0 });
     entry.info = { profileId, pid: child.pid!, port, wsEndpoint: ws, startedAt: Date.now() };
     return entry.info;
+  }
+
+  /** Extensions.loadUnpacked per verified dir, then open the start pages (so content scripts inject into them). */
+  private async loadExtensionsViaCdp(ws: string, dirs: string[], startPages: string[] | undefined): Promise<void> {
+    const c = await CdpClient.connect(ws, { timeoutMs: 15000 });
+    try {
+      for (const path of dirs) await c.send('Extensions.loadUnpacked', { path });
+      const urls = (startPages ?? []).filter((u) => u && u !== 'about:blank');
+      if (urls.length) {
+        const blanks = (await c.getTargets()).filter((t) => t.type === 'page' && t.url === 'about:blank');
+        for (const u of urls) await c.send('Target.createTarget', { url: u });
+        for (const t of blanks) await c.send('Target.closeTarget', { targetId: t.targetId }).catch(() => undefined);
+      }
+    } finally { await c.close(); }
   }
 
   private async probe(port: number): Promise<string | undefined> {

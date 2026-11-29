@@ -93,6 +93,16 @@ export class ApiClient {
   addSchedule(body: Record<string, unknown>) { return this.request('POST', '/v1/schedules', body); }
   removeSchedule(id: string) { return this.request('DELETE', `/v1/schedules/${encodeURIComponent(id)}`); }
 
+  // ---- settings / rotations / localStorage ----
+  getSettings() { return this.request('GET', '/v1/settings'); }
+  setSettings(body: Record<string, unknown>) { return this.request('PATCH', '/v1/settings', body); }
+  async listRotations() { return ((await this.request('GET', '/v1/rotations'))?.rotations ?? []) as any[]; }
+  addRotation(body: Record<string, unknown>) { return this.request('POST', '/v1/rotations', body); }
+  removeRotation(id: string) { return this.request('DELETE', `/v1/rotations/${encodeURIComponent(id)}`); }
+  changeIp(body: Record<string, unknown>) { return this.request('POST', '/v1/proxies/change-ip', body); }
+  exportLocalStorage(id: string, origins: string[]) { return this.request('GET', `/v1/profiles/${encodeURIComponent(id)}/localstorage?origins=${encodeURIComponent(origins.join(','))}`); }
+  importLocalStorage(id: string, body: Record<string, unknown>) { return this.request('POST', `/v1/profiles/${encodeURIComponent(id)}/localstorage`, body); }
+
   // ---- statuses / extensions / audit ----
   async listStatuses() { return ((await this.request('GET', '/v1/statuses'))?.statuses ?? []) as string[]; }
   addStatus(name: string) { return this.request('POST', '/v1/statuses', { name }); }

@@ -10,6 +10,10 @@
  *   ABX_GEO_MATCH=1  opt in to exit-IP lookup (third-party call) for tz/lang/geo matching
  *   ABX_API_KEY      API key (default: random, printed once)
  *   ABX_API_PORT / ABX_UI_PORT  (defaults 50400 / 50401)
+ *   ABX_ONE_BY_ONE=1     start profiles one at a time (queue); default for the runtime setting "oneByOne"
+ *   ABX_TRASH_RETENTION_DAYS  default for the "trashRetentionDays" setting (default 30; 0 = never auto-delete)
+ *   ABX_ALLOW_PRIVATE_CHANGE_IP=1  let change-IP URLs target private/loopback/LAN addresses (e.g. a provider panel on
+ *                        your LAN). Off by default (SSRF protection); can only be enabled here, never via API/CLI/MCP/UI.
  */
 import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -57,13 +61,23 @@ async function main() {
   if (purged.length) console.warn(`[abx] Removed ${purged.length} stale quick profile(s).`);
   if (!(await adapter.locate())) console.warn('[abx] No engine found at ABX_ENGINE_PATH: profiles can be managed but not started.');
 
-  const api = createApiServer({ launcher, store, apiKey, port: apiPort, statuses, extensions, audit, state: { dir: dataDir, password } });
+  // Runtime settings live in the encrypted api-state; env vars only provide the startup defaults.
+  // Expired trash (setting trashRetentionDays) is purged at startup and then hourly.
+  const days = process.env.ABX_TRASH_RETENTION_DAYS;
+  const api = createApiServer({
+    launcher, store, apiKey, port: apiPort, statuses, extensions, audit, state: { dir: dataDir, password },
+    settingsDefaults: { oneByOne: process.env.ABX_ONE_BY_ONE === '1', ...(days !== undefined && /^\d+$/.test(days) ? { trashRetentionDays: Number(days) } : {}) },
+    changeIp: { allowPrivate: process.env.ABX_ALLOW_PRIVATE_CHANGE_IP === '1' },
+    trashSweep: {},
+  });
   await api.listen();
   const ui = createUiServer({ apiUrl: `http://127.0.0.1:${apiPort}`, apiKey, port: uiPort });
   const uiUrl = (await ui.listen()).url;
 
   console.log(`[abx] API  http://127.0.0.1:${apiPort}  (key: ${process.env.ABX_API_KEY ? '<from ABX_API_KEY>' : apiKey})`);
   console.log(`[abx] UI   ${uiUrl}`);
+  const st = api.settings();
+  console.log(`[abx] settings: oneByOne=${st.oneByOne} trashRetentionDays=${st.trashRetentionDays}${process.env.ABX_ALLOW_PRIVATE_CHANGE_IP === '1' ? ' (private change-IP targets ALLOWED)' : ''}`);
 
   const shutdown = async () => {
     await launcher.stopAll();

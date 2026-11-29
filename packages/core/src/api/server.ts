@@ -8,8 +8,9 @@ import type { AuditLog } from '../features/audit.js';
 import type { StatusStore } from '../features/status.js';
 import type { ExtensionManager } from '../features/extensions.js';
 import type { CheckOptions } from '../proxy/check.js';
+import type { ChangeIpOptions, ChangeIpResult, Clock } from '../proxy/rotation.js';
 import { HttpError } from './http.js';
-import { createFeatures, launcherHttpError, type CdpLike } from './features.js';
+import { createFeatures, launcherHttpError, type ApiSettings, type CdpLike } from './features.js';
 import { bad, maskProxy, obj, validateProfileData } from './validate.js';
 
 export interface ApiOptions {
@@ -29,6 +30,18 @@ export interface ApiOptions {
   connectCdp?: (wsEndpoint: string) => Promise<CdpLike>;
   /** Test hook / tuning for proxy checks (e.g. a fake fetchIpInfo). */
   proxyCheck?: CheckOptions;
+  /** Startup defaults for runtime settings (e.g. from ABX_ONE_BY_ONE). Settings changed via PATCH /v1/settings override them and persist. */
+  settingsDefaults?: Partial<ApiSettings>;
+  /** Called at startup and whenever settings change (e.g. to mirror them elsewhere). */
+  onSettingsChange?: (s: ApiSettings) => void;
+  /**
+   * Change-IP rotations. SSRF: private/loopback/link-local targets are refused unless the OPERATOR sets allowPrivate
+   * here (ABX_ALLOW_PRIVATE_CHANGE_IP=1 in main.ts). It is deliberately not settable through the API, CLI, MCP or UI.
+   * `call`, `clock`, `dnsLookup` are test hooks.
+   */
+  changeIp?: { allowPrivate?: boolean; call?: (url: string, o: ChangeIpOptions) => Promise<ChangeIpResult>; clock?: Clock; dnsLookup?: ChangeIpOptions['dnsLookup'] };
+  /** Auto-expire trash per the trashRetentionDays setting: sweep at startup and every intervalMs (default 1 hour). Off when omitted. */
+  trashSweep?: { intervalMs?: number; now?: () => number };
 }
 
 export type { CdpLike };
@@ -166,7 +179,7 @@ export function createApiServer(opts: ApiOptions) {
       if (b.password !== undefined && (typeof b.password !== 'string' || b.password.length > 256)) bad('password must be a string');
       features.throttle(id);
       try {
-        const i = await opts.launcher.start(id, { headless: b.headless === true, password: b.password });
+        const i = await features.startQueued(() => opts.launcher.start(id, { headless: b.headless === true, password: b.password }));
         features.clearFailures(id);
         features.record('started', id, { details: { headless: b.headless === true } });
         return send(res, 200, { port: i.port, wsEndpoint: i.wsEndpoint, pid: i.pid });
@@ -208,6 +221,9 @@ export function createApiServer(opts: ApiOptions) {
 
   return {
     server,
+    /** Run the trash expiry sweep now; returns the purged profile ids. */
+    sweepTrash: () => features.sweepTrash(),
+    settings: () => features.settings(),
     listen(): Promise<{ host: string; port: number }> {
       return new Promise((resolve, reject) => {
         server.once('error', reject);

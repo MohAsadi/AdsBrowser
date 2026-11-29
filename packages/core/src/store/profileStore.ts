@@ -203,6 +203,24 @@ export class ProfileStore {
     this.audit?.record('profile.purge', { profileId: id });
   }
 
+  /**
+   * Permanently delete trashed profiles (DB row + data dir) that have been in the trash for at least `days` days.
+   * days <= 0 (or non-integer) means "never expire" and does nothing. Each purge is audit-logged
+   * (profile.purge, plus profile.trash_expired with the retention); one failing profile does not stop the rest.
+   * Returns the purged ids. `now` is injectable for tests.
+   */
+  purgeExpiredTrash(days: number, now: number = Date.now()): string[] {
+    if (!Number.isInteger(days) || days <= 0) return [];
+    const cutoff = now - days * 86_400_000;
+    const rows = this.db.prepare('SELECT id FROM profiles WHERE deleted_at IS NOT NULL AND deleted_at <= ?').all(cutoff) as Array<{ id: string }>;
+    const out: string[] = [];
+    for (const r of rows) {
+      try { this.purge(r.id); this.audit?.record('profile.trash_expired', { profileId: r.id, days }); out.push(r.id); }
+      catch { /* dir busy etc.: leave it for the next sweep */ }
+    }
+    return out;
+  }
+
   close() { this.db.close(); }
 
   private hydrate(r: any): Profile {

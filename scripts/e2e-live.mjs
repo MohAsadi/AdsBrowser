@@ -92,8 +92,7 @@ async function main() {
       const ctx = browser.contexts()[0]; const p = ctx.pages()[0] ?? (await ctx.newPage());
       await p.goto(`http://127.0.0.1:${pagePort}/`);
       const loaded = await p.evaluate(() => document.documentElement.getAttribute('data-e2e-ext'));
-      console.log(`INFO  extension content script loaded in this Chrome/headless: ${loaded === 'loaded'}`);
-      results.push(['extension actually loaded (informational)', loaded === 'loaded', '']);
+      ok('extension content script injected (CDP Extensions.loadUnpacked)', loaded === 'loaded', `attribute=${loaded}`);
       await browser.close();
       await api('POST', `/profiles/${ep}/stop`, {});
     }
@@ -105,7 +104,7 @@ finally {
   await new Promise((r) => setTimeout(r, 1500));
   page.close();
   try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
-  const failed = results.filter((r) => !r[1] && !r[0].includes('informational'));
+  const failed = results.filter((r) => !r[1]);
   console.log(`\n${results.length - failed.length}/${results.length} passed`);
   process.exit(failed.length ? 1 : 0);
 }

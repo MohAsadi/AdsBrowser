@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { LauncherError } from '../launcher/launcher.js';
 import { ProfilePasswordError, type Profile, type ProfileData } from '../store/profileStore.js';
 import type { ApiOptions } from './server.js';
-import { ApiState, type StoredSchedule, type StoredTask } from './state.js';
+import { ApiState, type StoredRotation, type StoredSchedule, type StoredSettings, type StoredTask } from './state.js';
 import { HttpError } from './http.js';
 import {
   arr, bad, bool, exact, int, maskProxy, num, obj, oneOf, proxyFromInput, proxyOrBad, proxyReason, str, strArr,
@@ -21,6 +21,7 @@ import {
 import { parseProxyList } from '../proxy/parse.js';
 import { assignProxies, type ProxyEntry, type ProxyStatus } from '../proxy/assign.js';
 import { checkProxies } from '../proxy/check.js';
+import { BLOCKED_TARGET, ChangeIpUrlError, MAX_ROTATION_SEC, MIN_ROTATION_SEC, RotationScheduler, callChangeIpUrl, systemClock, validateChangeIpUrl, type ChangeIpOptions, type ChangeIpResult } from '../proxy/rotation.js';
 import type { ProxyConfig } from '../engine/adapter.js';
 import { parseBulkImport, BulkImportError, type BulkField } from '../data/bulkImport.js';
 import { applyTemplate, TemplateError } from '../data/templates.js';
@@ -29,7 +30,7 @@ import { CookieParseError, parseCookies, serializeCookies, type CookieFormat } f
 import { BundleError, exportBundle, importBundle } from '../data/bundle.js';
 import type { HistoryAction } from '../data/history.js';
 import {
-  CdpClient, applyLayout, exportCookies, importCookies, runCookieRobot, runWorkflow, Scheduler, Synchronizer, tileLayout,
+  CdpClient, applyLayout, exportCookies, exportLocalStorage, importCookies, importLocalStorage, runCookieRobot, runWorkflow, Scheduler, Synchronizer, tileLayout,
   type CdpTransport, type Clock, type Schedule, type TargetInfo,
 } from '../automation/index.js';
 import { ExtensionError } from '../features/extensions.js';
@@ -50,7 +51,7 @@ export interface FeatureDeps {
   requireProfile(id: string): Profile;
 }
 
-const HISTORY_ACTIONS: HistoryAction[] = ['created', 'started', 'stopped', 'renamed', 'trashed', 'restored', 'cookies_imported', 'cookies_exported', 'proxy_changed', 'status_changed', 'tags_changed', 'notes_changed', 'group_changed'];
+const HISTORY_ACTIONS: HistoryAction[] = ['created', 'started', 'stopped', 'renamed', 'trashed', 'restored', 'cookies_imported', 'cookies_exported', 'localstorage_imported', 'localstorage_exported', 'proxy_changed', 'status_changed', 'tags_changed', 'notes_changed', 'group_changed'];
 const BULK_FIELDS: BulkField[] = ['name', 'group', 'tags', 'notes', 'proxy', 'startUrls', 'login', 'email', 'os'];
 const MAX_PROFILES_PER_CALL = 500;
 const BIG_BODY = 8 * 1024 * 1024;
@@ -59,6 +60,18 @@ const unrefClock: Clock = {
   setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
   clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
 };
+
+const LS_MAX_ORIGINS = 20;
+const LS_MAX_BYTES = 1_000_000;        // import: keys+values (also the request-body cap)
+const LS_MAX_EXPORT_BYTES = 4_000_000; // export: refuse to ship more than this back
+const LS_MAX_ITEMS = 5000;
+const MAX_ROTATIONS = 100;
+const CHANGE_IP_COOLDOWN_MS = 5_000;   // manual "change IP now" calls per rotation
+const DEFAULT_TRASH_DAYS = 30;
+const MAX_TRASH_DAYS = 3650;
+
+/** Effective, operator-visible settings (see GET /v1/settings). */
+export interface ApiSettings { oneByOne: boolean; trashRetentionDays: number }
 
 const launcherStatus = { not_found: 404, already_running: 409, trashed: 409, no_engine: 503, start_failed: 502, locked: 423 } as const;
 export function launcherHttpError(e: LauncherError): HttpError { return new HttpError(launcherStatus[e.code], e.message); }
@@ -234,7 +247,7 @@ export function createFeatures(deps: FeatureDeps) {
   async function runStored(task: StoredTask, signal: AbortSignal): Promise<void> {
     try {
       if (task.type === 'start') {
-        try { await launcher.start(task.profileId, { headless: task.headless === true }); }
+        try { await startQueued(() => launcher.start(task.profileId, { headless: task.headless === true })); }
         catch (e) { if (e instanceof LauncherError) throw new HttpError(launcherStatus[e.code], `launch failed: ${e.code}`); throw e; }
         state.record({ profileId: task.profileId, action: 'started', user: 'schedule' });
       } else if (task.type === 'stop') {
@@ -307,6 +320,7 @@ export function createFeatures(deps: FeatureDeps) {
       valid.forEach((v, k) => { const r = results[k]!; out[v.index] = { index: v.index, proxy: maskProxy(v.proxy), ...r, error: scrub(r.error, v.proxy) } as never; });
       return send(res, 200, { results: out });
     }
+    if (sub === 'change-ip') return changeIpRoute(res, b);
     if (sub === 'assign') {
       exact(b, ['profileIds', 'proxies', 'mode', 'n', 'onlyWorking', 'manual', 'timeoutMs'], 'body');
       const ids = profileIds(b);
@@ -716,7 +730,7 @@ export function createFeatures(deps: FeatureDeps) {
     if (name !== undefined) data.name = name;
     try {
       if (bool(b, 'start')) {
-        const r = await launcher.startQuick(data, { headless: bool(b, 'headless') === true });
+        const r = await startQueued(() => launcher.startQuick(data, { headless: bool(b, 'headless') === true }));
         rec('created', r.profile.id, { details: { quick: true } }); rec('started', r.profile.id);
         return send(res, 201, { profile: maskedProfile(r.profile), run: { port: r.info.port, wsEndpoint: r.info.wsEndpoint, pid: r.info.pid } });
       }
@@ -751,6 +765,263 @@ export function createFeatures(deps: FeatureDeps) {
     send(res, 200, { ok: true, passwordProtected: store.isPasswordProtected(id) });
   }
 
+  // ---------- settings / one-by-one start queue / trash expiry ----------
+  const defaults: ApiSettings = {
+    oneByOne: opts.settingsDefaults?.oneByOne === true,
+    trashRetentionDays: Number.isInteger(opts.settingsDefaults?.trashRetentionDays) && opts.settingsDefaults!.trashRetentionDays! >= 0 && opts.settingsDefaults!.trashRetentionDays! <= MAX_TRASH_DAYS
+      ? opts.settingsDefaults!.trashRetentionDays! : DEFAULT_TRASH_DAYS,
+  };
+  const effective = (): ApiSettings => ({
+    oneByOne: state.settings.oneByOne ?? defaults.oneByOne,
+    trashRetentionDays: state.settings.trashRetentionDays ?? defaults.trashRetentionDays,
+  });
+  try { opts.onSettingsChange?.(effective()); } catch { /* ignore */ } // tell the listener the effective values at startup
+  /** allowPrivateChangeIp is operator-level (ApiOptions / ABX_ALLOW_PRIVATE_CHANGE_IP) and read-only here on purpose. */
+  const settingsView = () => ({ ...effective(), allowPrivateChangeIp: opts.changeIp?.allowPrivate === true });
+
+  // One-by-one launching is enforced here (API layer) so it can be toggled at runtime without touching the launcher.
+  let startChain: Promise<unknown> = Promise.resolve();
+  function startQueued<T>(fn: () => Promise<T>): Promise<T> {
+    if (!effective().oneByOne) return fn();
+    const p = startChain.then(fn, fn);
+    startChain = p.catch(() => undefined);
+    return p;
+  }
+
+  async function settingsRoute(req: IncomingMessage, res: ServerResponse, method: string) {
+    if (method === 'GET') return send(res, 200, settingsView());
+    if (method !== 'PATCH') throw new HttpError(405, 'Method not allowed');
+    const b = await needBody(req);
+    exact(b, ['oneByOne', 'trashRetentionDays'], 'body');
+    const patch: StoredSettings = {};
+    const oneByOne = bool(b, 'oneByOne'); if (oneByOne !== undefined) patch.oneByOne = oneByOne;
+    const days = int(b, 'trashRetentionDays', { min: 0, max: MAX_TRASH_DAYS, optional: true }); if (days !== undefined) patch.trashRetentionDays = days;
+    if (!Object.keys(patch).length) bad('Nothing to update');
+    Object.assign(state.settings, patch);
+    state.touch();
+    const now = effective();
+    try { opts.onSettingsChange?.(now); } catch { /* a listener failure must not fail the request */ }
+    opts.audit?.record('settings.update', { fields: Object.keys(patch), ...now });
+    send(res, 200, settingsView());
+  }
+
+  /** Permanently delete trash older than the retention (0 = never). Never throws. */
+  function sweepTrash(): string[] {
+    const days = effective().trashRetentionDays;
+    if (days <= 0) return [];
+    let ids: string[] = [];
+    try { ids = store.purgeExpiredTrash(days, opts.trashSweep?.now?.()); } catch { return []; }
+    if (ids.length) opts.audit?.record('trash.expired_purge', { count: ids.length, days });
+    return ids;
+  }
+  let sweepTimer: ReturnType<typeof setInterval> | undefined;
+  if (opts.trashSweep) {
+    sweepTrash(); // at startup
+    sweepTimer = setInterval(sweepTrash, opts.trashSweep.intervalMs ?? 3_600_000);
+    sweepTimer.unref?.();
+  }
+
+  // ---------- change-IP rotations ----------
+  const rclock = opts.changeIp?.clock ?? systemClock;
+  const rotSched = new Map<string, RotationScheduler>();
+  const rotStatus = new Map<string, { ok: boolean; status?: number; error?: 'blocked' | 'failed'; at: number }>();
+  const rotInflight = new Set<string>();
+  const rotLastCall = new Map<string, number>();
+  const hostOf = (u: string) => { try { return new URL(u).host; } catch { return ''; } };
+
+  function rotationView(r: StoredRotation) {
+    const sch = rotSched.get(r.id);
+    const u = (() => { try { const x = new URL(r.changeIpUrl); return `${x.protocol}//${x.host}/***`; } catch { return '***'; } })();
+    return {
+      id: r.id, ...(r.profileId ? { profileId: r.profileId } : {}), ...(r.proxy ? { proxy: r.proxy } : {}),
+      changeIpUrl: u, // host only: path and query usually carry the provider token
+      ...(r.intervalSec ? { intervalSec: r.intervalSec } : {}),
+      running: sch?.isRunning === true, nextRotationAt: sch?.nextRotationAt ?? undefined,
+      lastResult: rotStatus.get(r.id),
+    };
+  }
+
+  type RotationOutcome = { ok: boolean; status?: number; error?: 'blocked' | 'failed' };
+  async function runRotation(r: StoredRotation, user: string, cooldown: boolean): Promise<RotationOutcome> {
+    if (rotInflight.has(r.id)) throw new HttpError(409, 'A change-IP call for this rotation is already in progress');
+    const last = rotLastCall.get(r.id);
+    if (cooldown && last !== undefined && rclock.now() - last < CHANGE_IP_COOLDOWN_MS) throw new HttpError(429, 'Change-IP was just called; wait a few seconds');
+    rotInflight.add(r.id); rotLastCall.set(r.id, rclock.now());
+    try {
+      const call = opts.changeIp?.call ?? ((u: string, o: ChangeIpOptions) => callChangeIpUrl(u, 20_000, o));
+      let res: ChangeIpResult;
+      try { res = await call(r.changeIpUrl, { allowPrivate: opts.changeIp?.allowPrivate === true, dnsLookup: opts.changeIp?.dnsLookup }); }
+      catch { res = { ok: false, error: 'failed' }; }
+      if (!res || typeof res !== 'object') res = { ok: false, error: 'failed' };
+      // Only fixed codes leave this function: the provider's body and raw error text are never exposed.
+      const out: RotationOutcome = res.ok ? { ok: true, status: res.status } : { ok: false, status: res.status, error: res.error === BLOCKED_TARGET ? 'blocked' : 'failed' };
+      rotStatus.set(r.id, { ...out, at: rclock.now() });
+      opts.audit?.record('proxy.change_ip', { profileId: r.profileId, host: hostOf(r.changeIpUrl), ok: out.ok, status: out.status, user });
+      return out;
+    } finally { rotInflight.delete(r.id); }
+  }
+
+  function dropRotation(id: string) {
+    rotSched.get(id)?.stop(); rotSched.delete(id); rotStatus.delete(id); rotLastCall.delete(id);
+    state.rotations.delete(id); state.touch();
+  }
+
+  function armRotation(r: StoredRotation) {
+    if (!r.intervalSec) return;
+    const sch = new RotationScheduler({
+      intervalSec: r.intervalSec, clock: rclock,
+      rotate: async () => {
+        if (r.profileId) {
+          const p = store.get(r.profileId);
+          if (!p) { dropRotation(r.id); return; }      // profile was purged: the rotation goes with it
+          if (p.deletedAt) return;                     // trashed profiles are not rotated
+        }
+        await runRotation(r, 'schedule', false);
+      },
+      onError: () => undefined,
+    });
+    rotSched.set(r.id, sch); sch.start();
+  }
+  for (const r of [...state.rotations.values()]) {
+    if (r.profileId && !store.get(r.profileId)) { state.rotations.delete(r.id); state.touch(); continue; }
+    try { armRotation(r); } catch { state.rotations.delete(r.id); state.touch(); }
+  }
+
+  const sameProxy = (r: StoredRotation, p?: ProxyConfig) => !!(r.proxy && p && r.proxy.host === p.host.toLowerCase() && r.proxy.port === p.port);
+  function changeIpUrlOrBad(raw: string) {
+    try { validateChangeIpUrl(raw, { allowPrivate: opts.changeIp?.allowPrivate === true }); }
+    catch (e) {
+      if (e instanceof ChangeIpUrlError) bad(e.message === BLOCKED_TARGET ? 'changeIpUrl targets a private, loopback or internal address (blocked)' : `changeIpUrl: ${e.message}`);
+      throw e;
+    }
+  }
+
+  async function rotationsRoute(req: IncomingMessage, res: ServerResponse, method: string, id: string | undefined) {
+    if (!id) {
+      if (method === 'GET') return send(res, 200, { rotations: [...state.rotations.values()].map(rotationView) });
+      if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+      const b = await needBody(req);
+      exact(b, ['profileId', 'proxy', 'changeIpUrl', 'intervalSec'], 'body');
+      if ((b.profileId === undefined) === (b.proxy === undefined)) bad('Provide exactly one of "profileId" or "proxy"');
+      if (state.rotations.size >= MAX_ROTATIONS) bad(`Too many rotations (max ${MAX_ROTATIONS})`);
+      const url = str(b, 'changeIpUrl', { min: 1, max: 2048 })!;
+      changeIpUrlOrBad(url);
+      const intervalSec = int(b, 'intervalSec', { min: MIN_ROTATION_SEC, max: MAX_ROTATION_SEC, optional: true });
+      let rot: StoredRotation;
+      if (b.profileId !== undefined) {
+        const pid = str(b, 'profileId', { min: 1, max: 100 })!;
+        if (requireProfile(pid).deletedAt) bad('Profile is in the trash');
+        if ([...state.rotations.values()].some((r) => r.profileId === pid)) throw new HttpError(409, 'A rotation already exists for this target');
+        rot = { id: randomUUID(), profileId: pid, changeIpUrl: url, ...(intervalSec ? { intervalSec } : {}), createdAt: Date.now() };
+      } else {
+        const px = obj(b.proxy, 'proxy'); exact(px, ['host', 'port'], 'proxy');
+        const host = str(px, 'host', { min: 1, max: 255 })!.trim().toLowerCase();
+        const port = int(px, 'port', { min: 1, max: 65535 })!;
+        if ([...state.rotations.values()].some((r) => r.proxy?.host === host && r.proxy.port === port)) throw new HttpError(409, 'A rotation already exists for this target');
+        rot = { id: randomUUID(), proxy: { host, port }, changeIpUrl: url, ...(intervalSec ? { intervalSec } : {}), createdAt: Date.now() };
+      }
+      state.rotations.set(rot.id, rot); armRotation(rot); state.touch();
+      opts.audit?.record('rotation.add', { profileId: rot.profileId, host: hostOf(url), intervalSec: rot.intervalSec });
+      return send(res, 201, rotationView(rot));
+    }
+    if (method !== 'DELETE') throw new HttpError(405, 'Method not allowed');
+    const r = state.rotations.get(id);
+    if (!r) throw new HttpError(404, 'No such rotation');
+    dropRotation(id);
+    opts.audit?.record('rotation.remove', { profileId: r.profileId, host: hostOf(r.changeIpUrl) });
+    send(res, 200, { ok: true });
+  }
+
+  async function changeIpRoute(res: ServerResponse, b: O) {
+    exact(b, ['rotationId', 'profileId'], 'body');
+    if ((b.rotationId === undefined) === (b.profileId === undefined)) bad('Provide exactly one of "rotationId" or "profileId"');
+    let r: StoredRotation | undefined;
+    if (b.rotationId !== undefined) {
+      r = state.rotations.get(str(b, 'rotationId', { min: 1, max: 100 })!);
+      if (!r) throw new HttpError(404, 'No such rotation');
+    } else {
+      const pid = str(b, 'profileId', { min: 1, max: 100 })!;
+      const prof = requireProfile(pid);
+      r = [...state.rotations.values()].find((x) => x.profileId === pid) ?? [...state.rotations.values()].find((x) => sameProxy(x, prof.proxy));
+      if (!r) throw new HttpError(404, 'No change-IP URL is configured for this profile');
+    }
+    const out = await runRotation(r, 'api', true);
+    if (!out.ok) throw new HttpError(out.error === 'blocked' ? 403 : 502, out.error === 'blocked' ? 'Change-IP target is blocked (private address)' : 'Change-IP request failed');
+    send(res, 200, { ok: true, status: out.status, rotationId: r.id });
+  }
+
+  // ---------- localStorage (RUNNING profile) ----------
+  function validOrigin(v: unknown, what: string): string {
+    const msg = `${what} must be a bare http(s) origin such as https://example.com`;
+    if (typeof v !== 'string' || v.length === 0 || v.length > 200) bad(msg);
+    let u: URL;
+    try { u = new URL(v as string); } catch { return bad(msg); }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') bad(msg);
+    if (u.username || u.password || u.search || u.hash) bad(msg);
+    const lc = (v as string).toLowerCase();
+    if (lc !== u.origin && lc !== u.origin + '/') bad(msg);
+    return u.origin;
+  }
+
+  async function localStorageRoute(req: IncomingMessage, res: ServerResponse, method: string, id: string, url: URL) {
+    requireProfile(id);
+    if (method === 'GET') {
+      const raw = url.searchParams.get('origins');
+      if (!raw) bad('origins is required (comma-separated origins)');
+      const list = raw!.split(',').map((x) => x.trim()).filter(Boolean);
+      if (!list.length || list.length > LS_MAX_ORIGINS) bad(`origins: 1..${LS_MAX_ORIGINS} origins`);
+      const origins = [...new Set(list.map((o) => validOrigin(o, 'origins')))];
+      const entries = await exclusive([id], 'localstorage', 120_000, undefined, (signal) => withBrowser(id, async (c) => {
+        const page = await c.firstPage();
+        try { return await exportLocalStorage(page, origins); }
+        finally { await page.close().catch(() => undefined); }
+      }, signal));
+      // Whatever the page returned is untrusted: keep only string values in plain objects, and cap the size.
+      let bytes = 0, count = 0;
+      const clean = entries.map((e) => {
+        const items: Record<string, string> = {};
+        if (e.items && typeof e.items === 'object' && !Array.isArray(e.items)) {
+          for (const [k, v] of Object.entries(e.items)) if (typeof v === 'string') { items[k] = v; bytes += k.length + v.length; count++; }
+        }
+        return { origin: e.origin, items };
+      });
+      if (bytes > LS_MAX_EXPORT_BYTES) throw new HttpError(413, 'localStorage data is too large to export (max 4 MB)');
+      rec('localstorage_exported', id, { details: { origins: origins.length, items: count } });
+      return send(res, 200, { count, entries: clean });
+    }
+    if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+    const b = await needBody(req, LS_MAX_BYTES + 64 * 1024);
+    exact(b, ['entries'], 'body');
+    const raw = arr(b, 'entries', { max: LS_MAX_ORIGINS, min: 1 })!;
+    const seen = new Set<string>(); let bytes = 0;
+    const entries = raw.map((x, i) => {
+      const e = obj(x, `entries[${i}]`); exact(e, ['origin', 'items'], `entries[${i}]`);
+      const origin = validOrigin(e.origin, `entries[${i}].origin`);
+      if (seen.has(origin)) bad('entries contains a duplicate origin');
+      seen.add(origin);
+      const it = obj(e.items, `entries[${i}].items`);
+      const keys = Object.keys(it);
+      if (keys.length > LS_MAX_ITEMS) bad(`entries[${i}].items: at most ${LS_MAX_ITEMS} items`);
+      const items: Record<string, string> = {};
+      for (const k of keys) {
+        const v = it[k];
+        if (k === '__proto__' || k.length > 1000) bad('localStorage key not allowed');
+        if (typeof v !== 'string') bad('localStorage values must be strings');
+        bytes += k.length + (v as string).length;
+        if (bytes > LS_MAX_BYTES) bad('localStorage data too large (max 1 MB)');
+        items[k] = v as string;
+      }
+      return { origin, items };
+    });
+    const n = await exclusive([id], 'localstorage', 120_000, undefined, (signal) => withBrowser(id, async (c) => {
+      const page = await c.firstPage();
+      try { return await importLocalStorage(page, entries); }
+      finally { await page.close().catch(() => undefined); }
+    }, signal));
+    rec('localstorage_imported', id, { details: { origins: entries.length, items: n } });
+    send(res, 200, { imported: n, origins: entries.length });
+  }
+
   // ---------- dispatch ----------
   async function handle(req: IncomingMessage, res: ServerResponse, url: URL, segs: string[], method: string): Promise<boolean> {
     const [r1, r2, r3] = segs;
@@ -765,6 +1036,8 @@ export function createFeatures(deps: FeatureDeps) {
       case 'schedules': if (n > 2) return false; await schedulesRoute(req, res, method, r2); return true;
       case 'statuses': if (n > 2) return false; await statusesRoute(req, res, method, r2); return true;
       case 'extensions': if (n > 3) return false; await extensionsRoute(req, res, method, r2, r3); return true;
+      case 'settings': if (n !== 1) return false; await settingsRoute(req, res, method); return true;
+      case 'rotations': if (n > 2) return false; await rotationsRoute(req, res, method, r2); return true;
       case 'audit': if (n !== 1) return false; auditRoute(res, method, url); return true;
       case 'sync': {
         if (n === 1 && method === 'GET') { send(res, 200, syncSession ? { running: true, master: syncSession.master, followers: syncSession.ids.slice(1), startedAt: syncSession.startedAt } : { running: false }); return true; }
@@ -788,6 +1061,7 @@ export function createFeatures(deps: FeatureDeps) {
         if (n !== 3 || !r2) return false;
         switch (r3) {
           case 'cookies': await cookiesRoute(req, res, method, r2, url); return true;
+          case 'localstorage': await localStorageRoute(req, res, method, r2, url); return true;
           case 'robot': case 'workflow':
             if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
             await runRoute(req, res, r2, r3); return true;
@@ -814,9 +1088,11 @@ export function createFeatures(deps: FeatureDeps) {
 
   return {
     handle, record: rec, throttle, failedPassword: failed, clearFailures: (id: string) => fails.delete(id), abortProfile,
-    profileDeps, state,
+    profileDeps, state, startQueued, sweepTrash, settings: effective,
     async close() {
       scheduler.stop();
+      if (sweepTimer) clearInterval(sweepTimer);
+      for (const sch of rotSched.values()) sch.stop();
       for (const b of new Set(busy.values())) b.ac.abort();
       await stopSync();
       await Promise.all([...openClients].map((c) => c.close().catch(() => undefined)));

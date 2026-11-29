@@ -45,6 +45,7 @@
         <button type="button" id="btn-import">Import...</button>
         <button type="button" id="btn-statuses">Statuses...</button>
         <button type="button" id="btn-ext">Extensions...</button>
+        <button type="button" id="btn-settings">Settings...</button>
       </div>
 
       <div class="bulk" id="bulk" hidden>
@@ -239,6 +240,56 @@
     </form>
     <p id="ex-msg" role="status"></p>
     <div class="actions"><button type="button" id="ex-close">Close</button></div>
+  </dialog>
+
+  <dialog id="dlg-settings" class="wide" aria-labelledby="se-title">
+    <h2 id="se-title">Settings</h2>
+    <form id="se-form" autocomplete="off">
+      <fieldset>
+        <legend>Launching</legend>
+        <label class="inline"><input id="se-onebyone" type="checkbox"> Start profiles one at a time (queue). Takes effect immediately.</label>
+      </fieldset>
+      <fieldset>
+        <legend>Trash</legend>
+        <label>Delete trashed profiles permanently after (days, 0 = never) <input id="se-trash" type="number" min="0" max="3650" step="1" required></label>
+        <p class="hint">Checked at startup and every hour. Expired profiles are deleted for good, including their browser data. Lowering this value can delete existing trash within the hour.</p>
+      </fieldset>
+      <p id="se-private" class="hint"></p>
+      <div class="row"><button type="submit" class="primary">Save settings</button></div>
+    </form>
+    <fieldset>
+      <legend>Proxy IP rotation</legend>
+      <p class="hint">Calls your proxy provider's "change IP" URL, once or on a schedule. The URL is stored encrypted and never shown again. Private, loopback and internal addresses are refused so this cannot be used to reach your own network.</p>
+      <div id="rot-list"></div>
+      <form id="rot-form" class="row" autocomplete="off">
+        <label>For
+          <select id="rot-kind"><option value="profile">A profile</option><option value="proxy">A proxy (host:port)</option></select>
+        </label>
+        <label id="rot-profile-wrap">Profile <select id="rot-profile"></select></label>
+        <label id="rot-proxy-wrap" hidden>Proxy host:port <input id="rot-proxy" maxlength="300" spellcheck="false" placeholder="gate.example.com:7000"></label>
+        <label>Change-IP URL <input id="rot-url" type="password" required maxlength="2048" spellcheck="false" autocomplete="off"></label>
+        <label>Every (seconds, 60-86400; empty = manual only) <input id="rot-interval" type="number" min="60" max="86400" step="1"></label>
+        <button type="submit" class="primary">Add rotation</button>
+      </form>
+    </fieldset>
+    <p id="se-msg" role="status"></p>
+    <div class="actions"><button type="button" id="se-close">Close</button></div>
+  </dialog>
+
+  <dialog id="dlg-ls" class="wide" aria-labelledby="ls-title">
+    <h2 id="ls-title">localStorage</h2>
+    <p id="ls-name"></p>
+    <p class="hint">The profile must be running. Each origin is opened in a tab to read or write its localStorage. The data can contain session secrets: do not share it. Import is limited to 1 MB.</p>
+    <label>Origins to export (one per line, as scheme://host, e.g. https://shop) <textarea id="ls-origins" rows="3" class="mono" spellcheck="false" autocomplete="off"></textarea></label>
+    <div class="row">
+      <button type="button" id="ls-export" class="primary">Export</button>
+      <button type="button" id="ls-copy">Copy</button>
+    </div>
+    <label>Exported <textarea id="ls-out" rows="6" class="mono" readonly spellcheck="false"></textarea></label>
+    <label>Import (JSON: [{"origin": "https://shop", "items": {"key": "value"}}]) <textarea id="ls-in" rows="6" class="mono" spellcheck="false" autocomplete="off"></textarea></label>
+    <div class="row"><button type="button" id="ls-import" class="primary">Import localStorage</button></div>
+    <p id="ls-msg" role="status"></p>
+    <div class="actions"><button type="button" id="ls-close">Close</button></div>
   </dialog>
 
   <dialog id="dlg-pw" aria-labelledby="pw-title">

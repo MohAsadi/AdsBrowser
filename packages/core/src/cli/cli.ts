@@ -33,6 +33,12 @@ const HELP = [
   '  proxies parse (--file F | --text T)',
   '  proxies check (--file F | --proxy P) [--concurrency N] [--timeout MS]',
   '  proxies assign --ids a,b --file F [--mode random|everyN|manual] [--n N] [--only-working]',
+  '  proxies change-ip (--rotation ID | --profile ID)      (calls the stored change-IP URL; max once per 5 s)',
+  '  rotations list | add (--profile ID | --proxy host:port) [--interval SEC 60..86400] | remove <id>',
+  '                       change-IP URL: env ABX_CHANGE_IP_URL or --change-url U (private/loopback targets are refused)',
+  '  settings get | set [--one-by-one on|off] [--trash-days N (0 = never)]',
+  '  localstorage export <id> --origins https://a.com,https://b.com [--out F]    (profile must be running)',
+  '  localstorage import <id> --file F      (JSON: [{"origin":"https://a.com","items":{"k":"v"}}] or {"entries":[...]})',
   '  templates list | create --file T.json | delete <id>',
   '  cookies export <id> [--format json|netscape|header] [--out F]      (profile must be running)',
   '  cookies import <id> --file F [--format json|netscape|header] [--domain D]',
@@ -232,6 +238,10 @@ export async function runCli(argv: string[], ctx: CliEnv = {}): Promise<number> 
         const c = str(flags, 'concurrency'); if (c !== undefined) body.concurrency = Number(c);
         const t = str(flags, 'timeout'); if (t !== undefined) body.timeoutMs = Number(t);
         emit(await client.checkProxies(body), (d) => d.results.map((r: any) => `${r.index}\t${r.ok ? 'OK ' : 'ERR'}\t${r.ok ? `${r.latencyMs}ms ${r.exitIp ?? ''} ${r.country ?? ''}` : r.error}`).join('\n'));
+      } else if (sub === 'change-ip') {
+        const rid = str(flags, 'rotation'), pid = str(flags, 'profile');
+        if ((rid === undefined) === (pid === undefined)) throw new UsageError('Provide exactly one of --rotation or --profile');
+        emit(await client.changeIp(rid !== undefined ? { rotationId: rid } : { profileId: pid }), (d) => `change-IP ok (HTTP ${d.status})`);
       } else if (sub === 'assign') {
         const ids = str(flags, 'ids'); if (!ids) throw new UsageError('--ids is required');
         const proxies = readText(flags, 'text').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
@@ -240,6 +250,52 @@ export async function runCli(argv: string[], ctx: CliEnv = {}): Promise<number> 
         if (flags['only-working'] === true) body.onlyWorking = true;
         emit(await client.assignProxies(body), (d) => `assigned ${d.assigned.length}, unassigned ${d.unassigned.length}, missing ${d.missing.length}`);
       } else throw new UsageError(`Unknown proxies subcommand: ${sub ?? '(none)'}`);
+    } else if (cmd === 'settings') {
+      if (sub === 'get') emit(await client.getSettings(), (d) => [`oneByOne: ${d.oneByOne}`, `trashRetentionDays: ${d.trashRetentionDays}${d.trashRetentionDays === 0 ? ' (never expire)' : ''}`, `allowPrivateChangeIp: ${d.allowPrivateChangeIp} (operator-level, read-only)`].join('\n'));
+      else if (sub === 'set') {
+        const body: Record<string, unknown> = {};
+        const ob = str(flags, 'one-by-one');
+        if (ob !== undefined) {
+          if (!['on', 'true', '1', 'off', 'false', '0'].includes(ob.toLowerCase())) throw new UsageError('--one-by-one must be on|off');
+          body.oneByOne = ['on', 'true', '1'].includes(ob.toLowerCase());
+        }
+        const td = str(flags, 'trash-days');
+        if (td !== undefined) { if (!/^\d+$/.test(td)) throw new UsageError('--trash-days must be a whole number (0 = never)'); body.trashRetentionDays = Number(td); }
+        if (!Object.keys(body).length) throw new UsageError('Nothing to set (use --one-by-one and/or --trash-days)');
+        emit(await client.setSettings(body), (d) => `oneByOne: ${d.oneByOne}\ntrashRetentionDays: ${d.trashRetentionDays}`);
+      } else throw new UsageError(`Unknown settings subcommand: ${sub ?? '(none)'}`);
+    } else if (cmd === 'rotations') {
+      if (sub === 'list') emit(await client.listRotations(), (d) => d.map((r: any) => `${r.id}\t${r.profileId ? 'profile ' + r.profileId : 'proxy ' + r.proxy.host + ':' + r.proxy.port}\t${r.changeIpUrl}\t${r.intervalSec ? r.intervalSec + 's' : 'manual'}\t${r.lastResult ? (r.lastResult.ok ? 'last ok' : 'last ' + r.lastResult.error) : '-'}`).join('\n') || '(no rotations)');
+      else if (sub === 'add') {
+        const url = str(flags, 'change-url') ?? env.ABX_CHANGE_IP_URL;
+        if (!url) throw new UsageError('change-IP URL required: set ABX_CHANGE_IP_URL or pass --change-url');
+        const pf = str(flags, 'profile'), px = str(flags, 'proxy');
+        if ((pf === undefined) === (px === undefined)) throw new UsageError('Provide exactly one of --profile or --proxy');
+        const body: Record<string, unknown> = { changeIpUrl: url };
+        if (pf !== undefined) body.profileId = pf;
+        else {
+          const m = /^(?:\[([^\]]+)\]|([^:\s]+)):(\d{1,5})$/.exec(px!);
+          if (!m) throw new UsageError('--proxy expects host:port');
+          body.proxy = { host: m[1] ?? m[2], port: Number(m[3]) };
+        }
+        const iv = str(flags, 'interval'); if (iv !== undefined) body.intervalSec = Number(iv);
+        emit(await client.addRotation(body), (d) => `added rotation ${d.id} (${d.changeIpUrl})`);
+      } else if (sub === 'remove') emit(await client.removeRotation(need(2)), () => 'removed');
+      else throw new UsageError(`Unknown rotations subcommand: ${sub ?? '(none)'}`);
+    } else if (cmd === 'localstorage') {
+      if (sub === 'export') {
+        const origins = str(flags, 'origins'); if (!origins) throw new UsageError('--origins is required (comma-separated)');
+        const d = await client.exportLocalStorage(need(2), csv(origins));
+        const outFile = str(flags, 'out');
+        if (outFile) { fs.writeFile(outFile, JSON.stringify(d.entries, null, 2)); out.write(`wrote ${d.count} item(s) from ${d.entries.length} origin(s) to ${outFile}`); }
+        else out.write(JSON.stringify(json ? d : d.entries, null, 2)); // raw data on purpose: this is the export
+      } else if (sub === 'import') {
+        let v: unknown;
+        try { v = JSON.parse(readText(flags)); } catch (e) { if (e instanceof UsageError) throw e; throw new UsageError('localStorage file must be JSON'); }
+        const entries = Array.isArray(v) ? v : (v && typeof v === 'object' ? (v as any).entries : undefined);
+        if (!Array.isArray(entries)) throw new UsageError('localStorage file must be an array of {origin, items} or {"entries": [...]}');
+        emit(await client.importLocalStorage(need(2), { entries }), (d) => `imported ${d.imported} item(s) into ${d.origins} origin(s)`);
+      } else throw new UsageError(`Unknown localstorage subcommand: ${sub ?? '(none)'}`);
     } else if (cmd === 'templates') {
       if (sub === 'list') emit(await client.listTemplates(), (d) => d.map((t: any) => `${t.id}\t${t.name}\t${t.namePattern ?? ''}`).join('\n') || '(no templates)');
       else if (sub === 'create') emit(await client.createTemplate(parseJson(readText(flags), 'template')), (d) => `created template ${d.id}\t${d.name}`);

@@ -1,6 +1,6 @@
 export type HistoryAction =
   | 'created' | 'started' | 'stopped' | 'renamed' | 'trashed' | 'restored'
-  | 'cookies_imported' | 'cookies_exported'
+  | 'cookies_imported' | 'cookies_exported' | 'localstorage_imported' | 'localstorage_exported'
   | 'proxy_changed' | 'status_changed' | 'tags_changed' | 'notes_changed' | 'group_changed';
 
 export interface HistoryEvent {
@@ -33,7 +33,7 @@ export interface HistoryQuery {
   to?: number;
 }
 
-const ACTIONS = new Set<string>(['created', 'started', 'stopped', 'renamed', 'trashed', 'restored', 'cookies_imported', 'cookies_exported', 'proxy_changed', 'status_changed', 'tags_changed', 'notes_changed', 'group_changed']);
+const ACTIONS = new Set<string>(['created', 'started', 'stopped', 'renamed', 'trashed', 'restored', 'cookies_imported', 'cookies_exported', 'localstorage_imported', 'localstorage_exported', 'proxy_changed', 'status_changed', 'tags_changed', 'notes_changed', 'group_changed']);
 const SECRET_KEYS = /^(password|pass|token|secret|apikey)$/i;
 
 /** Deep copy with secret-looking fields masked, so history never stores plaintext proxy passwords/tokens. */

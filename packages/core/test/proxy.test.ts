@@ -286,7 +286,7 @@ describe('rotation', () => {
     let hit = '';
     const srv = http.createServer((req, res) => { hit = req.url ?? ''; res.end('ok'); });
     const port = await listen(srv);
-    expect(await callChangeIpUrl(`http://127.0.0.1:${port}/rotate?k=1`)).toMatchObject({ ok: true, status: 200, body: 'ok' });
+    expect(await callChangeIpUrl(`http://127.0.0.1:${port}/rotate?k=1`, 5000, { allowPrivate: true })).toMatchObject({ ok: true, status: 200, body: 'ok' });
     expect(hit).toBe('/rotate?k=1');
     expect((await callChangeIpUrl('nope')).ok).toBe(false);
   });
