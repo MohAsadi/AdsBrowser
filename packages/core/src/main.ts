@@ -6,6 +6,8 @@
  *   ABX_PASSWORD     master password (required; never logged)
  *   ABX_DATA_DIR     data directory (default: ./abx-data)
  *   ABX_ENGINE_PATH  path to a patched-Chromium binary you have vetted yourself
+ *   ABX_ENGINE       fingerprint-chromium | stock (default: stock when no ABX_ENGINE_PATH)
+ *   ABX_GEO_MATCH=1  opt in to exit-IP lookup (third-party call) for tz/lang/geo matching
  *   ABX_API_KEY      API key (default: random, printed once)
  *   ABX_API_PORT / ABX_UI_PORT  (defaults 50400 / 50401)
  */
@@ -13,6 +15,8 @@ import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import { ProfileStore } from './store/profileStore.js';
 import { FingerprintChromiumAdapter } from './engine/fingerprintChromium.js';
+import { StockChromiumAdapter } from './engine/stockChromium.js';
+import { checkProxy, defaultFetchIpInfo } from './proxy/index.js';
 import { Launcher } from './launcher/launcher.js';
 import { AuditLog } from './features/audit.js';
 import { StatusStore } from './features/status.js';
@@ -33,8 +37,22 @@ async function main() {
   const statuses = new StatusStore(dataDir);
   const extensions = new ExtensionManager(dataDir, audit);
   const store = new ProfileStore(dataDir, password, { audit, statuses });
-  const adapter = new FingerprintChromiumAdapter(enginePath);
-  const launcher = new Launcher({ store, adapter, audit, extensions });
+  // ABX_ENGINE=fingerprint-chromium (needs ABX_ENGINE_PATH) | stock (installed Chrome/Edge, or ABX_ENGINE_PATH).
+  // Default: fingerprint-chromium if ABX_ENGINE_PATH is set, otherwise stock.
+  const engineName = process.env.ABX_ENGINE ?? (enginePath ? 'fingerprint-chromium' : 'stock');
+  const adapter = engineName === 'stock' ? new StockChromiumAdapter(enginePath || undefined) : new FingerprintChromiumAdapter(enginePath);
+  if (engineName === 'stock') console.warn('[abx] STOCK engine: isolation, proxy and automation only. NO fingerprint spoofing (stock Chrome ignores it).');
+  // Opt-in (ABX_GEO_MATCH=1): look up each proxy's exit IP via ip-api.com to match timezone/language/geo/WebRTC.
+  // This sends the proxy's exit IP to a third-party service, so it is off by default.
+  const ipLookup = process.env.ABX_GEO_MATCH === '1'
+    ? async (p: Parameters<typeof checkProxy>[0]) => {
+        const r = await checkProxy(p, { fetchIpInfo: defaultFetchIpInfo() });
+        return r.ok && r.exitIp && r.timezone && r.country && r.lat !== undefined && r.lon !== undefined
+          ? { ip: r.exitIp, timezone: r.timezone, country: r.country, lat: r.lat, lon: r.lon, languages: ['en-US', 'en'] }
+          : undefined;
+      }
+    : undefined;
+  const launcher = new Launcher({ store, adapter, audit, extensions, ipLookup });
   const purged = launcher.purgeStaleQuick(); // leftovers of quick profiles from a crashed session
   if (purged.length) console.warn(`[abx] Removed ${purged.length} stale quick profile(s).`);
   if (!(await adapter.locate())) console.warn('[abx] No engine found at ABX_ENGINE_PATH: profiles can be managed but not started.');

@@ -2,9 +2,15 @@ import { extensionArgs, startUrlArgs, type EngineAdapter, type LaunchSpec } from
 import { existsSync } from 'node:fs';
 
 /**
- * Adapter for adryfish/fingerprint-chromium style engines (flag-driven).
- * Flag names follow that project's README and MUST be re-verified against the
- * binary we actually vet; treat as provisional until the engine spike is done.
+ * Adapter for adryfish/fingerprint-chromium (BSD-3). Flag names VERIFIED against its README (2026-11-29):
+ * --fingerprint=<seed> --fingerprint-platform --timezone --lang --accept-lang --fingerprint-hardware-concurrency.
+ * README facts that matter here:
+ *  - --fingerprint-gpu-vendor/--fingerprint-gpu-renderer and --disable-gpu-fingerprint were REMOVED in Chrome 144
+ *    (use --disable-spoofing=font,audio,canvas,clientrects,gpu to turn spoofing OFF); WebGL GPU spoofing is Linux-only,
+ *    so this adapter no longer passes GPU flags.
+ *  - --proxy-server does NOT support passwords: our loopback forwarder (credential-free URL) is required.
+ *  - Only seed, platform, timezone, languages and hardware concurrency are passed; other generated fields
+ *    (screen, memory, fonts, client hints, geolocation, WebRTC mode) are NOT applied by this engine's flags.
  */
 export class FingerprintChromiumAdapter implements EngineAdapter {
   readonly id = 'fingerprint-chromium';
@@ -30,7 +36,6 @@ export class FingerprintChromiumAdapter implements EngineAdapter {
     if (fp.timezone) args.push(`--timezone=${fp.timezone}`);
     if (fp.languages?.length) args.push(`--lang=${fp.languages[0]}`, `--accept-lang=${fp.languages.join(',')}`);
     if (fp.hardwareConcurrency) args.push(`--fingerprint-hardware-concurrency=${fp.hardwareConcurrency}`);
-    if (fp.gpu) args.push(`--fingerprint-gpu-vendor=${fp.gpu.vendor}`, `--fingerprint-gpu-renderer=${fp.gpu.renderer}`);
     if (spec.headless) args.push('--headless=new');
     if (spec.proxy) {
       const p = spec.proxy;

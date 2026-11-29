@@ -21,13 +21,15 @@ Legend: **Done** = wired into API/CLI/MCP/UI and tested · **Lib** = library onl
 | Item | Status |
 |---|---|
 | Encrypted profile store, isolated data dirs, trash/restore/purge | Done (records encrypted; browser data dirs are plaintext, written by the engine) |
-| Fingerprint generator/validator/IP-match | Done in launcher; **spoofing itself needs a patched engine** (stock Chrome ignores it) |
-| Proxy parse/check/assign/rotation, authenticated forwarder | Done (real-browser tested through forwarder) |
-| Launcher + REST API + CDP endpoint, Selenium/Puppeteer/Playwright | Done (tested vs fake engine and installed Chrome/Edge) |
+| Fingerprint generator/validator/IP-match | Done in launcher (IP match opt-in: ABX_GEO_MATCH=1, calls ip-api.com). **Spoofing needs a patched engine**; fingerprint-chromium flags verified vs its README: it applies only seed/platform/timezone/languages/cores (not screen, memory, fonts, client hints, geo, WebRTC); GPU flags were removed upstream in Chrome 144 |
+| Proxy parse/check/assign, authenticated forwarder | Done (real-browser tested through forwarder) |
+| Proxy rotation scheduler / change-IP URL | Lib only (not exposed in API/CLI/UI) |
+| localStorage import/export, one-by-one launch queue, configurable trash expiry | Lib only / not built (queue option exists in Launcher but is not exposed; trash never auto-expires) |
+| Launcher + REST API + CDP endpoint | Done. Verified live (scripts/e2e-live.mjs, 18 checks) with installed Chrome headless: start/stop, cookie import/export via API (browser-level Storage.*), workflow, password lock (423), quick-profile cleanup, Playwright `connectOverCDP` (navigator.webdriver=false). Selenium and Puppeteer not run (same CDP endpoint) |
 | Bulk import (CSV/TSV/TXT), templates, history, cookies JSON/Netscape, encrypted export bundle | Done (no .xlsx; bundle carries records, not live sessions) |
 | Statuses, start pages, quick profiles, per-profile password | Done |
 | Bookmarks | Partial: stored, not yet written into the browser's Bookmarks file |
-| Extensions (local zip/dir, hash pin, warnings, no store) | Done; loading in recent Chrome/headless unverified |
+| Extensions (local zip/dir, hash pin, warnings, no store) | Install/verify done. **Loading does NOT work in installed branded Chrome headless** (live-tested: content script not injected; recent branded Chrome ignores --load-extension). Needs Chromium/patched engine |
 | Audit log (hash-chained) | Done (truncation detectable only with an external head hash) |
 | CLI, MCP (read/readwrite/full), local web UI | Done (UI is a local web page, not Electron) |
 | Cookie robot, synchronizer, workflows, scheduler | Done vs fake CDP; not exercised against real sites |

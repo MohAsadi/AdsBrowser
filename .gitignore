@@ -4,3 +4,5 @@ dist/
 engines/
 profiles-data/
 tests/evidence/
+abx-data/
+*.png
