@@ -23,7 +23,8 @@ import { assignProxies, type ProxyEntry, type ProxyStatus } from '../proxy/assig
 import { checkProxies } from '../proxy/check.js';
 import { BLOCKED_TARGET, ChangeIpUrlError, MAX_ROTATION_SEC, MIN_ROTATION_SEC, RotationScheduler, callChangeIpUrl, systemClock, validateChangeIpUrl, type ChangeIpOptions, type ChangeIpResult } from '../proxy/rotation.js';
 import type { ProxyConfig } from '../engine/adapter.js';
-import { parseBulkImport, BulkImportError, type BulkField } from '../data/bulkImport.js';
+import { parseBulkImport, parseBulkRecords, BulkImportError, type BulkField } from '../data/bulkImport.js';
+import { readXlsx, XlsxError } from '../data/xlsx.js';
 import { applyTemplate, TemplateError } from '../data/templates.js';
 import { MacroError } from '../data/macros.js';
 import { CookieParseError, parseCookies, serializeCookies, type CookieFormat } from '../data/cookies.js';
@@ -55,6 +56,7 @@ const HISTORY_ACTIONS: HistoryAction[] = ['created', 'started', 'stopped', 'rena
 const BULK_FIELDS: BulkField[] = ['name', 'group', 'tags', 'notes', 'proxy', 'startUrls', 'login', 'email', 'os'];
 const MAX_PROFILES_PER_CALL = 500;
 const BIG_BODY = 8 * 1024 * 1024;
+const XLSX_BODY = 12 * 1024 * 1024; // base64 of an <= 8 MiB workbook
 const unrefClock: Clock = {
   now: () => Date.now(),
   setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
@@ -363,9 +365,14 @@ export function createFeatures(deps: FeatureDeps) {
   }
 
   async function importRoute(req: IncomingMessage, res: ServerResponse) {
-    const b = await needBody(req);
-    exact(b, ['text', 'columnMap', 'delimiter', 'hasHeader', 'defaultName', 'startCount', 'dryRun'], 'body');
-    const text = str(b, 'text', { min: 1, max: 1_000_000 })!;
+    const b = await needBody(req, XLSX_BODY);
+    exact(b, ['text', 'xlsx', 'sheet', 'columnMap', 'delimiter', 'hasHeader', 'defaultName', 'startCount', 'dryRun'], 'body');
+    // Either `text` (CSV/TSV) or `xlsx` (base64 workbook, optional `sheet` name).
+    if ((b.text === undefined) === (b.xlsx === undefined)) bad('Provide exactly one of text or xlsx');
+    if (b.xlsx === undefined && b.sheet !== undefined) bad('sheet is only valid with xlsx');
+    const text = b.text === undefined ? '' : str(b, 'text', { min: 1, max: 1_000_000 })!;
+    const xlsxB64 = b.xlsx === undefined ? undefined : str(b, 'xlsx', { min: 1, max: XLSX_BODY })!;
+    const sheetName = str(b, 'sheet', { optional: true, min: 1, max: 100 });
     let columnMap: Partial<Record<BulkField, string | number>> | undefined;
     if (b.columnMap !== undefined) {
       const m = obj(b.columnMap, 'columnMap'); columnMap = {};
@@ -380,11 +387,19 @@ export function createFeatures(deps: FeatureDeps) {
     const dryRun = bool(b, 'dryRun') === true;
     let result;
     try {
-      result = parseBulkImport(text, {
+      const bo = {
         columnMap, delimiter, hasHeader: bool(b, 'hasHeader'), defaultName: str(b, 'defaultName', { optional: true, max: 100 }),
         startCount: int(b, 'startCount', { min: 0, max: 1_000_000, optional: true }), existingNames: nameSet(),
-      });
-    } catch (e) { if (e instanceof BulkImportError) bad(e.message); throw e; }
+      };
+      if (xlsxB64 !== undefined) {
+        if (!/^[A-Za-z0-9+/\s]+={0,2}\s*$/.test(xlsxB64)) bad('xlsx must be base64');
+        const wb = readXlsx(Buffer.from(xlsxB64, 'base64'), { sheet: sheetName });
+        result = parseBulkRecords(wb.rows, ',', bo);
+      } else result = parseBulkImport(text, bo);
+    } catch (e) {
+      if (e instanceof BulkImportError || e instanceof XlsxError) bad(e.message);
+      throw e;
+    }
     if (result.rows.length + result.errors.length > 1000) bad('Too many rows (max 1000)');
     const clean = (m: string) => (/proxy/i.test(m) ? `Invalid proxy (${proxyReason(m)})` : m);
     const errors = result.errors.map((e) => ({ line: e.line, message: clean(e.message) }));

@@ -4,7 +4,7 @@ import type { ProxyConfig } from '../engine/adapter.js';
 import { expandMacros, MacroError } from './macros.js';
 import { normalizeTags } from './organize.js';
 
-/** Only delimited text (CSV/TSV/TXT) is supported; there is no .xlsx reader (no zip/xml lib allowed). Export xlsx to CSV first. */
+/** Delimited text (CSV/TSV/TXT) via parseBulkImport, or pre-split rows (e.g. from the .xlsx reader in xlsx.ts) via parseBulkRecords. */
 export const MAX_START_TABS = 10;
 export const MAX_NAME_LENGTH = 100;
 
@@ -163,7 +163,11 @@ function normalizeUrl(u: string): string {
 
 export function parseBulkImport(text: string, opts: BulkImportOptions = {}): BulkImportResult {
   const delimiter = opts.delimiter ?? detectDelimiter(text);
-  const records = parseDelimited(text, delimiter);
+  return parseBulkRecords(parseDelimited(text, delimiter), delimiter, opts);
+}
+
+/** Shared pipeline: header detection, columnMap, macros, validation. `records` may come from CSV text or an .xlsx sheet (line = sheet row). */
+export function parseBulkRecords(records: { line: number; cells: string[] }[], delimiter: string, opts: BulkImportOptions = {}): BulkImportResult {
   const result: BulkImportResult = { rows: [], errors: [], duplicates: [], delimiter };
   if (records.length === 0) return result;
 

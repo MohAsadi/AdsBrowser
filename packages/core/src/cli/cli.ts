@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { ApiClient, ApiError, DEFAULT_URL, redact } from './client.js';
 
 export interface CliOut { write(s: string): void; error(s: string): void }
-export interface CliFs { readFile(path: string): string; writeFile(path: string, data: string): void }
+export interface CliFs { readFile(path: string): string; writeFile(path: string, data: string): void; /** Binary file as base64 (for --xlsx). */ readFileBase64?(path: string): string }
 export interface CliEnv { client?: ApiClient; out?: CliOut; env?: Record<string, string | undefined>; fs?: CliFs }
 
 export const EXIT = { OK: 0, ERROR: 1, USAGE: 2, AUTH: 3, UNREACHABLE: 4, NOT_FOUND: 5 } as const;
@@ -19,7 +19,7 @@ const HELP = [
   '  profiles create --name N [--os windows|macos|linux] [--seed N] [--tags a,b] [--notes T] [--group G]',
   '                  [--status S] [--start-pages u1,u2] [--extensions id1,id2]',
   '  profiles update <id> [--name N] [--tags a,b] [--notes T] [--group G] [--status S|none] [--start-pages ..] [--extensions ..]',
-  '  profiles import --file F [--map name=0,proxy=Proxy] [--delimiter ,] [--default-name N] [--dry-run]',
+  '  profiles import --file F | --xlsx F.xlsx [--sheet NAME] [--map name=0,proxy=Proxy] [--delimiter ,] [--default-name N] [--dry-run]',
   '  profiles from-template --template ID [--count N] [--name N] [--first N] [--login L] [--email E] [--os OS]',
   '  profiles quick [--name N] [--os OS] [--proxy P] [--start] [--headless]     (disposable; wiped on stop)',
   '  profiles save-regular <id> [--name N]',
@@ -111,7 +111,7 @@ export async function runCli(argv: string[], ctx: CliEnv = {}): Promise<number> 
     const need = (i: number) => { const v = pos[i]; if (!v) throw new UsageError('Missing argument'); return v; };
     const line = (p: any) => `${p.id}\t${p.name}${p.tags?.length ? `\t[${p.tags.join(',')}]` : ''}${p.deletedAt ? '\t(trashed)' : ''}`;
     const [cmd, sub] = pos;
-    const fs: CliFs = ctx.fs ?? { readFile: (p) => readFileSync(p, 'utf8'), writeFile: (p, d) => writeFileSync(p, d, { encoding: 'utf8', mode: 0o600 }) };
+    const fs: CliFs = ctx.fs ?? { readFile: (p) => readFileSync(p, 'utf8'), writeFile: (p, d) => writeFileSync(p, d, { encoding: 'utf8', mode: 0o600 }), readFileBase64: (p) => readFileSync(p).toString('base64') };
     /** Text from --file (or --<inline> when allowed). */
     const readText = (f: Record<string, string | true>, inline?: string): string => {
       const file = str(f, 'file'); const txt = inline ? str(f, inline) : undefined;
@@ -178,7 +178,14 @@ export async function runCli(argv: string[], ctx: CliEnv = {}): Promise<number> 
             const v = part.slice(i + 1);
             map[part.slice(0, i)] = /^\d+$/.test(v) ? Number(v) : v;
           }
-          const body: Record<string, unknown> = { text: readText(flags), ...(Object.keys(map).length ? { columnMap: map } : {}) };
+          const xl = str(flags, 'xlsx');
+          if (xl !== undefined && str(flags, 'file') !== undefined) throw new UsageError('Use either --file or --xlsx');
+          let src: Record<string, unknown>;
+          if (xl !== undefined) {
+            try { src = { xlsx: (fs.readFileBase64 ?? (() => { throw new Error('binary read unsupported'); }))(xl) }; } catch { throw new UsageError(`Cannot read file: ${xl}`); }
+            const sh = str(flags, 'sheet'); if (sh !== undefined) src.sheet = sh;
+          } else src = { text: readText(flags) };
+          const body: Record<string, unknown> = { ...src, ...(Object.keys(map).length ? { columnMap: map } : {}) };
           const dl = str(flags, 'delimiter'); if (dl !== undefined) body.delimiter = dl === 'tab' ? '\t' : dl;
           const dn = str(flags, 'default-name'); if (dn !== undefined) body.defaultName = dn;
           if (flags['dry-run'] === true) body.dryRun = true;

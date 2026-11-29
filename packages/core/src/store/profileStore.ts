@@ -2,10 +2,10 @@ import { createRequire } from 'node:module';
 import type { DatabaseSync as DB } from 'node:sqlite';
 // Loaded via require: Vite/Vitest strips the 'node:' prefix from a static import of this newer builtin.
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
-import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, rmSync } from 'node:fs';
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { decrypt, deriveKey, encrypt } from './crypto.js';
+import { ARGON2_DEFAULT, KdfParamError, decrypt, deriveKey, deriveKeyArgon2id, encrypt, parseKdfParams, serializeKdfParams } from './crypto.js';
 import type { FingerprintConfig, ProxyConfig } from '../engine/adapter.js';
 import type { AuditSink } from '../features/audit.js';
 import type { StatusStore } from '../features/status.js';
@@ -47,7 +47,20 @@ export interface ProfileStoreOptions {
   audit?: AuditSink;
   /** If given, `status` must be one of its entries. */
   statuses?: StatusStore;
+  /** ProfileStore.open only: KDF for a NEW store (default 'argon2id'). Existing stores keep their own KDF. */
+  kdf?: 'argon2id' | 'scrypt';
 }
+
+/** @internal state handed to the constructor by ProfileStore.open(). */
+interface PreOpened { db: DB; key: Buffer }
+
+export class KdfMismatchError extends Error {
+  readonly code = 'kdf_async_required';
+  constructor() { super('This store uses Argon2id: open it with `await ProfileStore.open(root, password)` (the synchronous constructor only supports legacy scrypt stores).'); }
+}
+
+const WRONG_PW = 'Wrong master password';
+const WRONG_PW_ARGON = 'Wrong master password (or the KDF parameters were modified)';
 
 /** Profile records are AES-256-GCM encrypted per row; only ids/timestamps are plaintext. */
 export class ProfileStore {
@@ -56,24 +69,115 @@ export class ProfileStore {
   private readonly audit?: AuditSink;
   private readonly statuses?: StatusStore;
 
-  constructor(private readonly root: string, password: string, opts: ProfileStoreOptions = {}) {
+  /** Synchronous open: new stores and legacy stores use scrypt. Argon2id stores need ProfileStore.open(). */
+  constructor(private readonly root: string, password: string, opts: ProfileStoreOptions = {}, pre?: PreOpened) {
     this.audit = opts.audit;
     this.statuses = opts.statuses;
-    mkdirSync(root, { recursive: true });
-    this.db = new DatabaseSync(join(root, 'store.db'));
-    this.db.exec(`CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v BLOB);
-      CREATE TABLE IF NOT EXISTS profiles (id TEXT PRIMARY KEY, created_at INTEGER, deleted_at INTEGER, data BLOB);`);
-    const row = this.db.prepare('SELECT v FROM meta WHERE k=?').get('salt') as { v: Uint8Array } | undefined;
+    if (pre) { this.db = pre.db; this.key = pre.key; return; }
+    this.db = ProfileStore.openDb(root);
+    if (ProfileStore.meta(this.db, 'kdf')) { this.db.close(); throw new KdfMismatchError(); }
+    const row = ProfileStore.meta(this.db, 'salt');
     let salt: Buffer;
-    if (row) salt = Buffer.from(row.v);
+    if (row) salt = Buffer.from(row);
     else { salt = randomBytes(16); this.db.prepare('INSERT INTO meta VALUES (?,?)').run('salt', salt); }
     this.key = deriveKey(password, salt);
     // password check token: fail fast on wrong password
-    const chk = this.db.prepare('SELECT v FROM meta WHERE k=?').get('check') as { v: Uint8Array } | undefined;
+    const chk = ProfileStore.meta(this.db, 'check');
     if (chk) {
-      try { decrypt(this.key, Buffer.from(chk.v)); } catch { this.db.close(); throw new Error('Wrong master password'); }
+      try { decrypt(this.key, Buffer.from(chk)); } catch { this.db.close(); throw new Error(WRONG_PW); }
     } else this.db.prepare('INSERT INTO meta VALUES (?,?)').run('check', encrypt(this.key, 'ok'));
   }
+
+  private static openDb(root: string): DB {
+    mkdirSync(root, { recursive: true });
+    const db = new DatabaseSync(join(root, 'store.db'));
+    db.exec(`CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v BLOB);
+      CREATE TABLE IF NOT EXISTS profiles (id TEXT PRIMARY KEY, created_at INTEGER, deleted_at INTEGER, data BLOB);`);
+    return db;
+  }
+
+  private static meta(db: DB, k: string): Uint8Array | undefined {
+    return (db.prepare('SELECT v FROM meta WHERE k=?').get(k) as { v: Uint8Array } | undefined)?.v;
+  }
+
+  /**
+   * Async factory (preferred). New stores use Argon2id (m=64MiB, t=3, p=1; marker + params in meta `kdf`) unless
+   * `opts.kdf === 'scrypt'`. Existing Argon2id and legacy scrypt stores both open. Out-of-range stored KDF
+   * parameters are rejected before any key derivation (downgrade / DoS protection).
+   */
+  static async open(root: string, password: string, opts: ProfileStoreOptions = {}): Promise<ProfileStore> {
+    const db = ProfileStore.openDb(root);
+    try {
+      const kdfRaw = ProfileStore.meta(db, 'kdf');
+      const saltRaw = ProfileStore.meta(db, 'salt');
+      let key: Buffer;
+      if (kdfRaw) {
+        const params = parseKdfParams(kdfRaw);
+        if (!saltRaw) throw new KdfParamError('Corrupt store (missing salt)');
+        key = await deriveKeyArgon2id(password, Buffer.from(saltRaw), params);
+        const chk = ProfileStore.meta(db, 'check');
+        if (!chk) throw new KdfParamError('Corrupt store (missing check token)');
+        try { decrypt(key, Buffer.from(chk)); } catch { throw new Error(WRONG_PW_ARGON); }
+      } else if (saltRaw) {
+        key = deriveKey(password, Buffer.from(saltRaw));
+        const chk = ProfileStore.meta(db, 'check');
+        if (chk) { try { decrypt(key, Buffer.from(chk)); } catch { throw new Error(WRONG_PW); } }
+        else db.prepare('INSERT INTO meta VALUES (?,?)').run('check', encrypt(key, 'ok'));
+      } else if ((opts.kdf ?? 'argon2id') === 'argon2id') {
+        const salt = randomBytes(16);
+        key = await deriveKeyArgon2id(password, salt, ARGON2_DEFAULT);
+        db.exec('BEGIN');
+        db.prepare('INSERT INTO meta VALUES (?,?)').run('salt', salt);
+        db.prepare('INSERT INTO meta VALUES (?,?)').run('kdf', serializeKdfParams(ARGON2_DEFAULT));
+        db.prepare('INSERT INTO meta VALUES (?,?)').run('check', encrypt(key, 'ok'));
+        db.exec('COMMIT');
+      } else {
+        const salt = randomBytes(16);
+        key = deriveKey(password, salt);
+        db.prepare('INSERT INTO meta VALUES (?,?)').run('salt', salt);
+        db.prepare('INSERT INTO meta VALUES (?,?)').run('check', encrypt(key, 'ok'));
+      }
+      return new ProfileStore(root, password, opts, { db, key });
+    } catch (e) { try { db.close(); } catch { /* already closed */ } throw e; }
+  }
+
+  /** 'argon2id' or 'scrypt' (legacy) for this open store. */
+  kdfName(): 'argon2id' | 'scrypt' { return ProfileStore.meta(this.db, 'kdf') ? 'argon2id' : 'scrypt'; }
+
+  /**
+   * Migrate a legacy scrypt store to Argon2id: verifies `password`, snapshots the db (VACUUM INTO store.db.scrypt-backup[-n]),
+   * then re-encrypts every row (trashed included) under a fresh salt/key and swaps meta in ONE transaction.
+   * On any failure the transaction is rolled back and the old key stays active. No-op for Argon2id stores.
+   */
+  async upgradeKdf(password: string): Promise<{ upgraded: boolean; backupPath?: string }> {
+    if (this.kdfName() === 'argon2id') return { upgraded: false };
+    const oldSalt = ProfileStore.meta(this.db, 'salt');
+    if (!oldSalt) throw new Error('Corrupt store (missing salt)');
+    const cur = deriveKey(password, Buffer.from(oldSalt));
+    if (cur.length !== this.key.length || !timingSafeEqual(cur, this.key)) throw new Error(WRONG_PW);
+    const newSalt = randomBytes(16);
+    const newKey = await deriveKeyArgon2id(password, newSalt, ARGON2_DEFAULT);
+    let backupPath = join(this.root, 'store.db.scrypt-backup');
+    for (let i = 2; existsSync(backupPath); i++) backupPath = join(this.root, `store.db.scrypt-backup-${i}`);
+    this.db.exec(`VACUUM INTO '${backupPath.replace(/'/g, "''")}'`);
+    const rows = this.db.prepare('SELECT id, data FROM profiles').all() as Array<{ id: string; data: Uint8Array }>;
+    const upd = this.db.prepare('UPDATE profiles SET data=? WHERE id=?');
+    const setMeta = this.db.prepare('INSERT OR REPLACE INTO meta VALUES (?,?)');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const r of rows) upd.run(encrypt(newKey, decrypt(this.key, Buffer.from(r.data))), r.id);
+      setMeta.run('salt', newSalt);
+      setMeta.run('kdf', serializeKdfParams(ARGON2_DEFAULT));
+      setMeta.run('check', encrypt(newKey, 'ok'));
+      this.db.exec('COMMIT');
+    } catch (e) { try { this.db.exec('ROLLBACK'); } catch { /* ignore */ } throw e; }
+    this.key = newKey;
+    this.audit?.record('store.kdf_upgraded', { kdf: 'argon2id' });
+    return { upgraded: true, backupPath };
+  }
+
+  /** Purpose-bound 32-byte key derived from the master key (HMAC-SHA256); the master key itself never leaves the store. */
+  deriveSubKey(label: string): Buffer { return createHmac('sha256', this.key).update(`abx-subkey-v1|${label}`).digest(); }
 
   userDataDir(id: string) { return join(this.root, 'profiles-data', id); }
 

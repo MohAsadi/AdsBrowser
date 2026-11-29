@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { webrtcPolicyArgs } from './cdpEmulation.js';
 import { startUrlArgs, type EngineAdapter, type LaunchSpec } from './adapter.js';
 
 /** Standard install locations of Chromium-based browsers on Windows. */
@@ -10,13 +11,15 @@ export function findStockBrowser(): string | null {
 }
 
 /**
- * Plain Chrome/Edge. Provides isolation (own user-data-dir), proxy, language and CDP — but NO fingerprint
- * spoofing (stock engines ignore the fingerprint). Use for integration testing and non-stealth workflows.
+ * Plain Chrome/Edge. Provides isolation (own user-data-dir), proxy, language and CDP. Stock engines ignore the
+ * fingerprint, so the Launcher adds a CDP emulation layer (UA/client hints/tz/locale/geo/screen/cores) - NOT canvas/WebGL/audio/fonts. Use for integration testing and non-stealth workflows.
  */
 export class StockChromiumAdapter implements EngineAdapter {
   readonly id = 'stock-chromium';
   /** Branded Chrome ignores --load-extension; Extensions.loadUnpacked over CDP works on Chrome and Edge (live-tested). */
   readonly extensionLoading = 'cdp' as const;
+  /** The Launcher applies the CDP emulation layer (consistency only, not detection resistance; see cdpEmulation.ts). */
+  readonly capabilities = { cdpEmulation: true };
   constructor(private readonly binaryPath: string | null = findStockBrowser()) {}
   async locate() { return this.binaryPath && existsSync(this.binaryPath) ? this.binaryPath : null; }
   async version() { return 'stock'; }
@@ -31,6 +34,7 @@ export class StockChromiumAdapter implements EngineAdapter {
     if (fp.languages?.length) args.push(`--lang=${fp.languages[0]}`);
     if (spec.headless) args.push('--headless=new');
     if (spec.proxy) args.push(`--proxy-server=${spec.proxy.type}://${spec.proxy.host}:${spec.proxy.port}`);
+    args.push(...webrtcPolicyArgs(fp.webrtc, !!spec.proxy));
     args.push(...startUrlArgs(spec)); // URLs last
     return args;
   }

@@ -12,6 +12,8 @@ import type { ChangeIpOptions, ChangeIpResult, Clock } from '../proxy/rotation.j
 import { HttpError } from './http.js';
 import { createFeatures, launcherHttpError, type ApiSettings, type CdpLike } from './features.js';
 import { bad, maskProxy, obj, validateProfileData } from './validate.js';
+import type { Vault } from '../vault/vault.js';
+import { createVaultRoutes } from './vault.js';
 
 export interface ApiOptions {
   launcher: Launcher;
@@ -40,6 +42,8 @@ export interface ApiOptions {
    * `call`, `clock`, `dnsLookup` are test hooks.
    */
   changeIp?: { allowPrivate?: boolean; call?: (url: string, o: ChangeIpOptions) => Promise<ChangeIpResult>; clock?: Clock; dnsLookup?: ChangeIpOptions['dnsLookup'] };
+  /** Profile-data vault + session bundles (routes /v1/vault/*, /v1/profiles/:id/vault, /v1/export-sessions, /v1/import-sessions). Off when omitted. */
+  vault?: Vault;
   /** Auto-expire trash per the trashRetentionDays setting: sweep at startup and every intervalMs (default 1 hour). Off when omitted. */
   trashSweep?: { intervalMs?: number; now?: () => number };
 }
@@ -111,6 +115,7 @@ export function createApiServer(opts: ApiOptions) {
 
   const features = createFeatures({ opts, send, readBody, requireProfile });
   const validateData = (b: unknown, partial: boolean) => validateProfileData(obj(b, 'body'), partial, features.profileDeps());
+  const vaultApi = opts.vault ? createVaultRoutes({ vault: opts.vault, store: opts.store, launcher: opts.launcher, audit: opts.audit, send, readBody, requireProfile, validateProfile: (raw) => validateData(raw, false) as ProfileData }) : undefined;
 
   /** Map a PATCH onto history events (never throws). */
   function recordDiff(a: Profile, b: Profile) {
@@ -134,6 +139,7 @@ export function createApiServer(opts: ApiOptions) {
     if (r1 === 'status' && parts.length === 2 && method === 'GET') {
       return send(res, 200, { ok: true, engine: opts.launcher.engineId, running: opts.launcher.list().length });
     }
+    if (vaultApi && (await vaultApi.handle(req, res, url, parts.slice(1), method))) return;
     if (await features.handle(req, res, url, parts.slice(1), method)) return;
     if (r1 !== 'profiles') throw new HttpError(404, 'Not found');
 

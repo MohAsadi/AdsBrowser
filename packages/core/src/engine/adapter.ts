@@ -59,6 +59,12 @@ export interface EngineAdapter {
    * `Extensions.loadUnpacked` on the browser websocket right after startup (installed branded Chrome ignores the flag).
    */
   readonly extensionLoading?: 'flag' | 'cdp';
+  /**
+   * `cdpEmulation: true` -> the Launcher applies the CDP emulation layer (engine/cdpEmulation.ts) after start: UA/client hints,
+   * timezone, locale, geolocation, screen, hardwareConcurrency on every target. Patched engines leave this false/undefined.
+   * NOT detection resistance (no canvas/WebGL/audio/fonts/TLS) - see cdpEmulation.ts.
+   */
+  readonly capabilities?: { cdpEmulation?: boolean };
   /** Absolute path to the engine binary, or null if not installed. */
   locate(): Promise<string | null>;
   version(binary: string): Promise<string>;

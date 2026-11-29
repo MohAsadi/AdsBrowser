@@ -1,4 +1,5 @@
 export * from './engine/adapter.js';
+export * from './engine/cdpEmulation.js';
 export * from './engine/fingerprintChromium.js';
 export * from './store/profileStore.js';
 export * as fingerprint from './fingerprint/index.js';

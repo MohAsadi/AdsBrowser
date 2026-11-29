@@ -26,6 +26,7 @@ import { AuditLog } from './features/audit.js';
 import { StatusStore } from './features/status.js';
 import { ExtensionManager } from './features/extensions.js';
 import { createApiServer } from './api/server.js';
+import { Vault } from './vault/vault.js';
 import { createUiServer } from './ui/index.js';
 
 async function main() {
@@ -40,7 +41,7 @@ async function main() {
   const audit = new AuditLog(dataDir);
   const statuses = new StatusStore(dataDir);
   const extensions = new ExtensionManager(dataDir, audit);
-  const store = new ProfileStore(dataDir, password, { audit, statuses });
+  const store = await ProfileStore.open(dataDir, password, { audit, statuses });
   // ABX_ENGINE=fingerprint-chromium (needs ABX_ENGINE_PATH) | stock (installed Chrome/Edge, or ABX_ENGINE_PATH).
   // Default: fingerprint-chromium if ABX_ENGINE_PATH is set, otherwise stock.
   const engineName = process.env.ABX_ENGINE ?? (enginePath ? 'fingerprint-chromium' : 'stock');
@@ -56,7 +57,11 @@ async function main() {
           : undefined;
       }
     : undefined;
-  const launcher = new Launcher({ store, adapter, audit, extensions, ipLookup });
+  // Profile-data vault (opt-in per profile, or globally with ABX_VAULT=1): browser data dirs encrypted at rest.
+  const vault = new Vault({ dataDir, key: store.deriveSubKey('vault'), plainDir: (id) => store.userDataDir(id), defaultGlobal: process.env.ABX_VAULT === '1', eligible: (id) => !store.get(id)?.ephemeral, audit });
+  const rec = await vault.recover(); // re-seal plaintext left by a crash BEFORE any profile can start
+  if (rec.resealed.length || rec.failed.length) console.warn(`[abx] vault recovery: resealed ${rec.resealed.length}, FAILED ${rec.failed.length} (see GET /v1/vault/status)`);
+  const launcher = new Launcher({ store, adapter, audit, extensions, ipLookup, vault });
   const purged = launcher.purgeStaleQuick(); // leftovers of quick profiles from a crashed session
   if (purged.length) console.warn(`[abx] Removed ${purged.length} stale quick profile(s).`);
   if (!(await adapter.locate())) console.warn('[abx] No engine found at ABX_ENGINE_PATH: profiles can be managed but not started.');
@@ -65,7 +70,7 @@ async function main() {
   // Expired trash (setting trashRetentionDays) is purged at startup and then hourly.
   const days = process.env.ABX_TRASH_RETENTION_DAYS;
   const api = createApiServer({
-    launcher, store, apiKey, port: apiPort, statuses, extensions, audit, state: { dir: dataDir, password },
+    launcher, store, vault, apiKey, port: apiPort, statuses, extensions, audit, state: { dir: dataDir, password },
     settingsDefaults: { oneByOne: process.env.ABX_ONE_BY_ONE === '1', ...(days !== undefined && /^\d+$/.test(days) ? { trashRetentionDays: Number(days) } : {}) },
     changeIp: { allowPrivate: process.env.ABX_ALLOW_PRIVATE_CHANGE_IP === '1' },
     trashSweep: {},

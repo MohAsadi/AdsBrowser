@@ -8,7 +8,9 @@ import type { ProfileStore, ProfileData, Profile } from '../store/profileStore.j
 import type { AuditSink } from '../features/audit.js';
 import type { ExtensionResolver } from '../features/extensions.js';
 import { applyBookmarks } from '../features/bookmarks.js';
+import type { Vault } from '../vault/vault.js';
 import { CdpClient } from '../automation/cdp.js';
+import { applyEmulation, type EmulationHandle } from '../engine/cdpEmulation.js';
 
 export interface LauncherOptions {
   store: ProfileStore;
@@ -26,7 +28,14 @@ export interface LauncherOptions {
   audit?: AuditSink;
   /** Resolves profile.extensions ids to verified unpacked dirs (ExtensionManager). Without it, extensions are not loaded. */
   extensions?: ExtensionResolver;
+  /**
+   * CDP emulation layer (UA/client hints, tz, locale, geo, screen, cores on every target). Applied automatically when the adapter
+   * has `capabilities.cdpEmulation === true`; set false to opt out. Consistency only - NOT detection resistance (see engine/cdpEmulation.ts).
+   */
+  emulation?: boolean;
   ipLookup?: (proxy: ProxyConfig) => Promise<IpInfo | undefined>;
+  /** Optional at-rest vault: profile data dirs are decrypted on start and re-sealed on stop. */
+  vault?: Vault;
 }
 
 export interface RunningInfo { profileId: string; pid: number; port: number; wsEndpoint: string; startedAt: number }
@@ -37,7 +46,7 @@ export class LauncherError extends Error {
   }
 }
 
-interface Entry { forwarder?: LocalForwarder; child: ChildProcess; info?: RunningInfo; exited: boolean; exitWaiters: Array<() => void> }
+interface Entry { forwarder?: LocalForwarder; cdp?: CdpClient; emu?: EmulationHandle; child: ChildProcess; info?: RunningInfo; exited: boolean; exitWaiters: Array<() => void> }
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -67,6 +76,7 @@ export class Launcher {
     this.entries.set(profileId, reservation);
     const run = () => this.doStart(profileId, o, reservation).catch((e) => {
       if (this.entries.get(profileId) === reservation) this.entries.delete(profileId);
+      void this.opts.vault?.afterStop(profileId).catch(() => undefined); // no-op unless the vault had opened it
       throw e;
     });
     if (!this.opts.oneByOne) return run();
@@ -114,22 +124,28 @@ export class Launcher {
       catch (e) { await entry.forwarder?.stop(); throw new LauncherError('start_failed', (e as Error).message); }
     }
 
+    // Vault: decrypt the sealed data dir (if enabled for this profile) BEFORE anything writes into it.
+    const userDataDir = this.opts.vault ? await this.opts.vault.beforeStart(profileId) : this.opts.store.userDataDir(profileId);
+
     // Bookmarks: written into Default/Bookmarks before the browser starts (never fatal).
-    try { applyBookmarks(this.opts.store.userDataDir(profileId), profile.bookmarks); }
+    try { applyBookmarks(userDataDir, profile.bookmarks); }
     catch (e) { this.opts.audit?.record('launch.bookmarks_failed', { profileId, error: (e as Error).message }); }
 
     // CDP extension loading: start on about:blank, load, then open the start pages so content scripts apply.
     const cdpExt = !!extensionDirs?.length && this.opts.adapter.extensionLoading === 'cdp';
+    const emulate = this.opts.adapter.capabilities?.cdpEmulation === true && this.opts.emulation !== false;
+    // Start pages are opened over CDP AFTER emulation/extensions are in place so no page script runs un-emulated.
+    const deferStart = cdpExt || emulate;
     const args = [
       ...(this.opts.spawnPrefixArgs ?? []),
       ...this.opts.adapter.buildLaunchArgs({
         profileId,
-        userDataDir: this.opts.store.userDataDir(profileId),
+        userDataDir,
         fingerprint: fp,
         proxy,
         headless: o.headless,
         remoteDebuggingPort: port,
-        startUrls: cdpExt ? undefined : profile.startPages,
+        startUrls: deferStart ? undefined : profile.startPages,
         extensionDirs,
       }),
     ];
@@ -141,6 +157,8 @@ export class Launcher {
       entry.exited = true;
       void entry.forwarder?.stop();
       if (this.entries.get(profileId) === entry) this.entries.delete(profileId);
+      entry.emu?.dispose();
+      void entry.cdp?.close();
       this.afterExit(profileId);
       for (const w of entry.exitWaiters.splice(0)) w();
     });
@@ -156,17 +174,32 @@ export class Launcher {
       await this.kill(entry);
       await entry.forwarder?.stop();
       this.entries.delete(profileId);
+      void this.opts.vault?.afterStop(profileId).catch(() => undefined);
       this.opts.audit?.record('launch.fail', { profileId, error: spawnErr?.message ?? 'no debugging endpoint' });
       throw new LauncherError('start_failed', spawnErr ? `Failed to spawn engine: ${spawnErr.message}` : 'Engine did not expose a debugging endpoint');
     }
-    if (cdpExt) {
-      try { await this.loadExtensionsViaCdp(ws, extensionDirs!, profile.startPages); }
-      catch (e) {
+    if (deferStart) {
+      try {
+        const c = await CdpClient.connect(ws, { timeoutMs: 15000 });
+        entry.cdp = c; // kept open for the browser's lifetime when emulating: overrides vanish with the session
+        if (emulate) {
+          const h = await applyEmulation(c, fp);
+          entry.emu = h;
+          if (h.failures.length) throw new Error('emulation failed: ' + h.failures.slice(0, 5).join('; '));
+        }
+        if (cdpExt) for (const path of extensionDirs!) await c.send('Extensions.loadUnpacked', { path });
+        await this.openStartPages(c, profile.startPages);
+        if (!emulate) { await c.close(); entry.cdp = undefined; }
+      } catch (e) {
+        entry.emu?.dispose();
+        await entry.cdp?.close().catch(() => undefined);
         await this.kill(entry);
         await entry.forwarder?.stop();
         this.entries.delete(profileId);
-        this.opts.audit?.record('launch.fail', { profileId, error: 'extension load failed: ' + (e as Error).message });
-        throw new LauncherError('start_failed', 'Could not load extensions: ' + (e as Error).message);
+        void this.opts.vault?.afterStop(profileId).catch(() => undefined);
+        const what = cdpExt && !emulate ? 'Could not load extensions: ' : 'Could not prepare browser: ';
+        this.opts.audit?.record('launch.fail', { profileId, error: (cdpExt && !emulate ? 'extension load failed: ' : 'cdp setup failed: ') + (e as Error).message });
+        throw new LauncherError('start_failed', what + (e as Error).message);
       }
     }
     this.opts.audit?.record('launch.start', { profileId, pid: child.pid, port, headless: !!o.headless, extensions: extensionDirs?.length ?? 0 });
@@ -174,18 +207,13 @@ export class Launcher {
     return entry.info;
   }
 
-  /** Extensions.loadUnpacked per verified dir, then open the start pages (so content scripts inject into them). */
-  private async loadExtensionsViaCdp(ws: string, dirs: string[], startPages: string[] | undefined): Promise<void> {
-    const c = await CdpClient.connect(ws, { timeoutMs: 15000 });
-    try {
-      for (const path of dirs) await c.send('Extensions.loadUnpacked', { path });
-      const urls = (startPages ?? []).filter((u) => u && u !== 'about:blank');
-      if (urls.length) {
-        const blanks = (await c.getTargets()).filter((t) => t.type === 'page' && t.url === 'about:blank');
-        for (const u of urls) await c.send('Target.createTarget', { url: u });
-        for (const t of blanks) await c.send('Target.closeTarget', { targetId: t.targetId }).catch(() => undefined);
-      }
-    } finally { await c.close(); }
+  /** Open the profile's start pages (replacing the initial about:blank) so content scripts / emulation apply to them. */
+  private async openStartPages(c: CdpClient, startPages: string[] | undefined): Promise<void> {
+    const urls = (startPages ?? []).filter((u) => u && u !== 'about:blank');
+    if (!urls.length) return;
+    const blanks = (await c.getTargets()).filter((t) => t.type === 'page' && t.url === 'about:blank');
+    for (const u of urls) await c.send('Target.createTarget', { url: u });
+    for (const t of blanks) await c.send('Target.closeTarget', { targetId: t.targetId }).catch(() => undefined);
   }
 
   private async probe(port: number): Promise<string | undefined> {
@@ -199,6 +227,8 @@ export class Launcher {
 
   /** Graceful tree kill, then forced. Resolves when the process has exited. */
   private async kill(entry: Entry): Promise<void> {
+    entry.emu?.dispose();
+    void entry.cdp?.close();
     const child = entry.child;
     if (!child || entry.exited || child.pid === undefined) return;
     const pid = child.pid;
@@ -247,6 +277,8 @@ export class Launcher {
 
   /** Called once a profile's browser has exited: wipe ephemeral profiles. */
   private afterExit(profileId: string) {
+    // Seal first (quick/ephemeral profiles are never vaulted, so this is a no-op for them).
+    void this.opts.vault?.afterStop(profileId).catch((e) => this.opts.audit?.record('vault.seal_failed', { profileId, error: (e as Error).message }));
     try {
       const p = this.opts.store.get(profileId);
       if (p?.ephemeral) this.opts.store.purge(profileId);
