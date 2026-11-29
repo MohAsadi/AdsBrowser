@@ -1,3 +1,10 @@
 export * from './engine/adapter.js';
 export * from './engine/fingerprintChromium.js';
 export * from './store/profileStore.js';
+export * as fingerprint from './fingerprint/index.js';
+export * as proxy from './proxy/index.js';
+export * as data from './data/index.js';
+export * from './launcher/index.js';
+export * from './api/index.js';
+export * as cli from './cli/index.js';
+export * as mcp from './mcp/index.js';

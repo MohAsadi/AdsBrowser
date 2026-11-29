@@ -1,0 +1,160 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createServer } from 'node:net';
+import type { EngineAdapter } from '../engine/adapter.js';
+import type { ProfileStore } from '../store/profileStore.js';
+
+export interface LauncherOptions {
+  store: ProfileStore;
+  adapter: EngineAdapter;
+  /** Args placed before the adapter's args (e.g. a script path when the "binary" is node). */
+  spawnPrefixArgs?: string[];
+  /** Serialize start() calls one at a time. */
+  oneByOne?: boolean;
+  /** Max time to wait for the CDP endpoint (default 30000). */
+  startTimeoutMs?: number;
+  /** Time to wait after a graceful kill before forcing (default 5000). */
+  gracefulMs?: number;
+}
+
+export interface RunningInfo { profileId: string; pid: number; port: number; wsEndpoint: string; startedAt: number }
+
+export class LauncherError extends Error {
+  constructor(readonly code: 'not_found' | 'already_running' | 'trashed' | 'no_engine' | 'start_failed', msg: string) {
+    super(msg);
+  }
+}
+
+interface Entry { child: ChildProcess; info?: RunningInfo; exited: boolean; exitWaiters: Array<() => void> }
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const port = (s.address() as { port: number }).port;
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export class Launcher {
+  private entries = new Map<string, Entry>();
+  private chain: Promise<unknown> = Promise.resolve();
+
+  constructor(private readonly opts: LauncherOptions) {}
+
+  get engineId() { return this.opts.adapter.id; }
+
+  start(profileId: string, o: { headless?: boolean } = {}): Promise<RunningInfo> {
+    if (this.entries.has(profileId)) return Promise.reject(new LauncherError('already_running', 'Profile already running'));
+    // Reserve synchronously so concurrent starts are rejected even when queued.
+    const reservation: Entry = { child: undefined as unknown as ChildProcess, exited: false, exitWaiters: [] };
+    this.entries.set(profileId, reservation);
+    const run = () => this.doStart(profileId, o, reservation).catch((e) => {
+      if (this.entries.get(profileId) === reservation) this.entries.delete(profileId);
+      throw e;
+    });
+    if (!this.opts.oneByOne) return run();
+    const p = this.chain.then(run, run);
+    this.chain = p.catch(() => undefined);
+    return p;
+  }
+
+  private async doStart(profileId: string, o: { headless?: boolean }, entry: Entry): Promise<RunningInfo> {
+    const profile = this.opts.store.get(profileId);
+    if (!profile) throw new LauncherError('not_found', 'No such profile');
+    if (profile.deletedAt) throw new LauncherError('trashed', 'Profile is in trash');
+    const binary = await this.opts.adapter.locate();
+    if (!binary) throw new LauncherError('no_engine', 'Browser engine is not installed');
+    const port = await freePort();
+    const args = [
+      ...(this.opts.spawnPrefixArgs ?? []),
+      ...this.opts.adapter.buildLaunchArgs({
+        profileId,
+        userDataDir: this.opts.store.userDataDir(profileId),
+        fingerprint: profile.fingerprint,
+        proxy: profile.proxy,
+        headless: o.headless,
+        remoteDebuggingPort: port,
+      }),
+    ];
+    const child = spawn(binary, args, { stdio: 'ignore', windowsHide: true });
+    entry.child = child;
+    let spawnErr: Error | undefined;
+    child.once('error', (e) => { spawnErr = e; });
+    child.once('exit', () => {
+      entry.exited = true;
+      if (this.entries.get(profileId) === entry) this.entries.delete(profileId);
+      for (const w of entry.exitWaiters.splice(0)) w();
+    });
+    const deadline = Date.now() + (this.opts.startTimeoutMs ?? 30000);
+    let ws: string | undefined;
+    while (Date.now() < deadline) {
+      if (spawnErr || entry.exited) break;
+      ws = await this.probe(port);
+      if (ws) break;
+      await sleep(100);
+    }
+    if (!ws) {
+      await this.kill(entry);
+      this.entries.delete(profileId);
+      throw new LauncherError('start_failed', spawnErr ? `Failed to spawn engine: ${spawnErr.message}` : 'Engine did not expose a debugging endpoint');
+    }
+    entry.info = { profileId, pid: child.pid!, port, wsEndpoint: ws, startedAt: Date.now() };
+    return entry.info;
+  }
+
+  private async probe(port: number): Promise<string | undefined> {
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1000) });
+      if (!r.ok) return undefined;
+      const j = (await r.json()) as { webSocketDebuggerUrl?: string };
+      return typeof j.webSocketDebuggerUrl === 'string' ? j.webSocketDebuggerUrl : undefined;
+    } catch { return undefined; }
+  }
+
+  /** Graceful tree kill, then forced. Resolves when the process has exited. */
+  private async kill(entry: Entry): Promise<void> {
+    const child = entry.child;
+    if (!child || entry.exited || child.pid === undefined) return;
+    const pid = child.pid;
+    const waitExit = (ms: number) => new Promise<boolean>((resolve) => {
+      if (entry.exited) return resolve(true);
+      const t = setTimeout(() => resolve(false), ms);
+      entry.exitWaiters.push(() => { clearTimeout(t); resolve(true); });
+    });
+    const win = process.platform === 'win32';
+    const taskkill = (force: boolean) => new Promise<void>((resolve) => {
+      const k = spawn('taskkill', ['/PID', String(pid), '/T', ...(force ? ['/F'] : [])], { stdio: 'ignore', windowsHide: true });
+      k.once('error', () => resolve());
+      k.once('exit', () => resolve());
+    });
+    if (win) await taskkill(false); else { try { child.kill('SIGTERM'); } catch { /* gone */ } }
+    if (await waitExit(this.opts.gracefulMs ?? 5000)) return;
+    if (win) await taskkill(true); else { try { child.kill('SIGKILL'); } catch { /* gone */ } }
+    if (!(await waitExit(3000))) { try { child.kill('SIGKILL'); } catch { /* gone */ } await waitExit(2000); }
+  }
+
+  async stop(profileId: string): Promise<boolean> {
+    const e = this.entries.get(profileId);
+    if (!e || !e.child) return false;
+    await this.kill(e);
+    this.entries.delete(profileId);
+    return true;
+  }
+
+  status(profileId: string): { running: boolean } & Partial<RunningInfo> {
+    const info = this.entries.get(profileId)?.info;
+    return info ? { running: true, ...info } : { running: false };
+  }
+
+  list(): RunningInfo[] {
+    return [...this.entries.values()].flatMap((e) => (e.info ? [e.info] : []));
+  }
+
+  async stopAll(): Promise<void> {
+    await Promise.all([...this.entries.keys()].map((id) => this.stop(id)));
+  }
+}
