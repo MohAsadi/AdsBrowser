@@ -5,6 +5,7 @@ export * as fingerprint from './fingerprint/index.js';
 export * as proxy from './proxy/index.js';
 export * as data from './data/index.js';
 export * from './launcher/index.js';
+export * as features from './features/index.js';
 export * from './api/index.js';
 export * as cli from './cli/index.js';
 export * as mcp from './mcp/index.js';

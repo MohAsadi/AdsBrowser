@@ -1,4 +1,4 @@
-import type { EngineAdapter, LaunchSpec } from './adapter.js';
+import { extensionArgs, startUrlArgs, type EngineAdapter, type LaunchSpec } from './adapter.js';
 import { existsSync } from 'node:fs';
 
 /**
@@ -38,6 +38,8 @@ export class FingerprintChromiumAdapter implements EngineAdapter {
       // forwarding proxy handles auth (see proxy layer task).
       args.push(`--proxy-server=${p.type}://${p.host}:${p.port}`);
     }
+    args.push(...extensionArgs(spec));
+    args.push(...startUrlArgs(spec)); // URLs last
     return args;
   }
 }

@@ -4,7 +4,9 @@ import type { EngineAdapter, ProxyConfig } from '../engine/adapter.js';
 import { generateFingerprint, validateFingerprint, matchToIp } from '../fingerprint/index.js';
 import type { FullFingerprint, IpInfo } from '../fingerprint/index.js';
 import { LocalForwarder } from '../proxy/index.js';
-import type { ProfileStore } from '../store/profileStore.js';
+import type { ProfileStore, ProfileData, Profile } from '../store/profileStore.js';
+import type { AuditSink } from '../features/audit.js';
+import type { ExtensionResolver } from '../features/extensions.js';
 
 export interface LauncherOptions {
   store: ProfileStore;
@@ -18,13 +20,17 @@ export interface LauncherOptions {
   /** Time to wait after a graceful kill before forcing (default 5000). */
   gracefulMs?: number;
   /** Optional exit-IP lookup (opt-in: it contacts a third-party service). Enables tz/lang/geo/WebRTC matching. */
+  /** Optional audit sink (store/launcher events). */
+  audit?: AuditSink;
+  /** Resolves profile.extensions ids to verified unpacked dirs (ExtensionManager). Without it, extensions are not loaded. */
+  extensions?: ExtensionResolver;
   ipLookup?: (proxy: ProxyConfig) => Promise<IpInfo | undefined>;
 }
 
 export interface RunningInfo { profileId: string; pid: number; port: number; wsEndpoint: string; startedAt: number }
 
 export class LauncherError extends Error {
-  constructor(readonly code: 'not_found' | 'already_running' | 'trashed' | 'no_engine' | 'start_failed', msg: string) {
+  constructor(readonly code: 'not_found' | 'already_running' | 'trashed' | 'no_engine' | 'start_failed' | 'locked', msg: string) {
     super(msg);
   }
 }
@@ -52,7 +58,7 @@ export class Launcher {
 
   get engineId() { return this.opts.adapter.id; }
 
-  start(profileId: string, o: { headless?: boolean } = {}): Promise<RunningInfo> {
+  start(profileId: string, o: { headless?: boolean; password?: string } = {}): Promise<RunningInfo> {
     if (this.entries.has(profileId)) return Promise.reject(new LauncherError('already_running', 'Profile already running'));
     // Reserve synchronously so concurrent starts are rejected even when queued.
     const reservation: Entry = { child: undefined as unknown as ChildProcess, exited: false, exitWaiters: [] };
@@ -67,10 +73,14 @@ export class Launcher {
     return p;
   }
 
-  private async doStart(profileId: string, o: { headless?: boolean }, entry: Entry): Promise<RunningInfo> {
+  private async doStart(profileId: string, o: { headless?: boolean; password?: string }, entry: Entry): Promise<RunningInfo> {
     const profile = this.opts.store.get(profileId);
     if (!profile) throw new LauncherError('not_found', 'No such profile');
     if (profile.deletedAt) throw new LauncherError('trashed', 'Profile is in trash');
+    if (profile.passwordProtected && !this.opts.store.verifyPassword(profileId, o.password)) {
+      this.opts.audit?.record('launch.locked', { profileId });
+      throw new LauncherError('locked', 'Profile is password protected: wrong or missing password');
+    }
     const binary = await this.opts.adapter.locate();
     if (!binary) throw new LauncherError('no_engine', 'Browser engine is not installed');
     const port = await freePort();
@@ -96,6 +106,12 @@ export class Launcher {
       proxy = { type: 'http', host: '127.0.0.1', port: fport };
     }
 
+    let extensionDirs: string[] | undefined;
+    if (profile.extensions?.length && this.opts.extensions) {
+      try { extensionDirs = this.opts.extensions.resolveForLaunch(profile.extensions); }
+      catch (e) { await entry.forwarder?.stop(); throw new LauncherError('start_failed', (e as Error).message); }
+    }
+
     const args = [
       ...(this.opts.spawnPrefixArgs ?? []),
       ...this.opts.adapter.buildLaunchArgs({
@@ -105,6 +121,8 @@ export class Launcher {
         proxy,
         headless: o.headless,
         remoteDebuggingPort: port,
+        startUrls: profile.startPages,
+        extensionDirs,
       }),
     ];
     const child = spawn(binary, args, { stdio: 'ignore', windowsHide: true });
@@ -115,6 +133,7 @@ export class Launcher {
       entry.exited = true;
       void entry.forwarder?.stop();
       if (this.entries.get(profileId) === entry) this.entries.delete(profileId);
+      this.afterExit(profileId);
       for (const w of entry.exitWaiters.splice(0)) w();
     });
     const deadline = Date.now() + (this.opts.startTimeoutMs ?? 30000);
@@ -129,8 +148,10 @@ export class Launcher {
       await this.kill(entry);
       await entry.forwarder?.stop();
       this.entries.delete(profileId);
+      this.opts.audit?.record('launch.fail', { profileId, error: spawnErr?.message ?? 'no debugging endpoint' });
       throw new LauncherError('start_failed', spawnErr ? `Failed to spawn engine: ${spawnErr.message}` : 'Engine did not expose a debugging endpoint');
     }
+    this.opts.audit?.record('launch.start', { profileId, pid: child.pid, port, headless: !!o.headless, extensions: extensionDirs?.length ?? 0 });
     entry.info = { profileId, pid: child.pid!, port, wsEndpoint: ws, startedAt: Date.now() };
     return entry.info;
   }
@@ -171,7 +192,33 @@ export class Launcher {
     if (!e || !e.child) return false;
     await this.kill(e);
     this.entries.delete(profileId);
+    this.opts.audit?.record('launch.stop', { profileId });
+    this.afterExit(profileId);
     return true;
+  }
+
+  /** Quick/disposable profile (not started). Wiped and purged when it stops. */
+  createQuick(data: Partial<ProfileData> = {}): Profile { return this.opts.store.createQuick(data); }
+
+  /** Create a quick profile and start it. */
+  async startQuick(data: Partial<ProfileData> = {}, o: { headless?: boolean } = {}): Promise<{ profile: Profile; info: RunningInfo }> {
+    const profile = this.createQuick(data);
+    try { return { profile, info: await this.start(profile.id, o) }; }
+    catch (e) { this.opts.store.purge(profile.id); throw e; }
+  }
+
+  /** Keep a quick profile permanently (works while it is running). */
+  saveAsRegular(profileId: string, name?: string): Profile { return this.opts.store.saveAsRegular(profileId, name); }
+
+  /** Purge leftover quick profiles (e.g. after a crash) except currently running ones. */
+  purgeStaleQuick(): string[] { return this.opts.store.purgeEphemeral(this.list().map((r) => r.profileId)); }
+
+  /** Called once a profile's browser has exited: wipe ephemeral profiles. */
+  private afterExit(profileId: string) {
+    try {
+      const p = this.opts.store.get(profileId);
+      if (p?.ephemeral) this.opts.store.purge(profileId);
+    } catch { /* store closed or dir busy; purgeStaleQuick() will catch it */ }
   }
 
   status(profileId: string): { running: boolean } & Partial<RunningInfo> {

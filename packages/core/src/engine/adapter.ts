@@ -28,6 +28,27 @@ export interface LaunchSpec {
   proxy?: ProxyConfig;
   headless?: boolean;
   remoteDebuggingPort?: number; // 0 = pick a free port
+  /** URLs to open at launch (validated http/https/about:blank). Empty/undefined = about:blank. */
+  startUrls?: string[];
+  /** Absolute dirs of unpacked, integrity-checked extensions to load (see features/extensions). */
+  extensionDirs?: string[];
+}
+
+/** Launch URLs for a spec (never empty). */
+export function startUrlArgs(spec: LaunchSpec): string[] {
+  return spec.startUrls?.length ? [...spec.startUrls] : ['about:blank'];
+}
+
+/**
+ * `--load-extension` args. NOTE: recent branded Chrome (137+) ignores --load-extension unless
+ * DisableLoadExtensionCommandLineSwitch is disabled (added below); old headless mode never loaded
+ * extensions and --headless=new support varies by build — verify against the vetted engine binary.
+ */
+export function extensionArgs(spec: LaunchSpec): string[] {
+  const dirs = spec.extensionDirs ?? [];
+  if (!dirs.length) return [];
+  if (dirs.some((d) => d.includes(','))) throw new Error('Extension path must not contain a comma');
+  return [`--load-extension=${dirs.join(',')}`, '--disable-features=DisableLoadExtensionCommandLineSwitch'];
 }
 
 export interface EngineAdapter {

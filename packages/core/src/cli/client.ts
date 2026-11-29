@@ -52,17 +52,68 @@ export class ApiClient {
   trashProfile(id: string) { return this.request('DELETE', `/v1/profiles/${encodeURIComponent(id)}`); }
   purgeProfile(id: string) { return this.request('DELETE', `/v1/profiles/${encodeURIComponent(id)}?purge=1`); }
   restoreProfile(id: string) { return this.request('POST', `/v1/profiles/${encodeURIComponent(id)}/restore`, {}); }
-  startProfile(id: string, opts: { headless?: boolean } = {}) { return this.request('POST', `/v1/profiles/${encodeURIComponent(id)}/start`, { headless: opts.headless === true }); }
+  startProfile(id: string, opts: { headless?: boolean; password?: string } = {}) {
+    return this.request('POST', `/v1/profiles/${encodeURIComponent(id)}/start`, { headless: opts.headless === true, ...(opts.password !== undefined ? { password: opts.password } : {}) });
+  }
   stopProfile(id: string) { return this.request('POST', `/v1/profiles/${encodeURIComponent(id)}/stop`, {}); }
   profileState(id: string) { return this.request('GET', `/v1/profiles/${encodeURIComponent(id)}/state`); }
+
+  // ---- proxies / import / templates ----
+  parseProxies(text: string) { return this.request('POST', '/v1/proxies/parse', { text }); }
+  checkProxies(body: Record<string, unknown>) { return this.request('POST', '/v1/proxies/check', body); }
+  assignProxies(body: Record<string, unknown>) { return this.request('POST', '/v1/proxies/assign', body); }
+  importProfiles(body: Record<string, unknown>) { return this.request('POST', '/v1/profiles/import', body); }
+  async listTemplates() { return ((await this.request('GET', '/v1/templates'))?.templates ?? []) as any[]; }
+  createTemplate(t: Record<string, unknown>) { return this.request('POST', '/v1/templates', t); }
+  deleteTemplate(id: string) { return this.request('DELETE', `/v1/templates/${encodeURIComponent(id)}`); }
+  fromTemplate(body: Record<string, unknown>) { return this.request('POST', '/v1/profiles/from-template', body); }
+  quickProfile(body: Record<string, unknown>) { return this.request('POST', '/v1/profiles/quick', body); }
+  saveRegular(id: string, name?: string) { return this.request('POST', `/v1/profiles/${encodeURIComponent(id)}/save-regular`, name ? { name } : {}); }
+  setPassword(id: string, body: Record<string, unknown>) { return this.request('POST', `/v1/profiles/${encodeURIComponent(id)}/password`, body); }
+
+  // ---- cookies / history / bundles ----
+  exportCookies(id: string, format = 'json') { return this.request('GET', `/v1/profiles/${encodeURIComponent(id)}/cookies?format=${encodeURIComponent(format)}`); }
+  importCookies(id: string, body: Record<string, unknown>) { return this.request('POST', `/v1/profiles/${encodeURIComponent(id)}/cookies`, body); }
+  history(q: Record<string, string | number | undefined> = {}) {
+    const qs = Object.entries(q).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join('&');
+    return this.request('GET', '/v1/history' + (qs ? `?${qs}` : ''));
+  }
+  exportBundle(body: Record<string, unknown>) { return this.request('POST', '/v1/export', body); }
+  importBundle(body: Record<string, unknown>) { return this.request('POST', '/v1/import-bundle', body); }
+
+  // ---- automation ----
+  robot(id: string, body: Record<string, unknown>) { return this.request('POST', `/v1/profiles/${encodeURIComponent(id)}/robot`, body); }
+  workflow(id: string, body: Record<string, unknown>) { return this.request('POST', `/v1/profiles/${encodeURIComponent(id)}/workflow`, body); }
+  abortRun(id: string) { return this.request('POST', `/v1/profiles/${encodeURIComponent(id)}/abort`, {}); }
+  syncStart(body: Record<string, unknown>) { return this.request('POST', '/v1/sync/start', body); }
+  syncStop() { return this.request('POST', '/v1/sync/stop', {}); }
+  syncStatus() { return this.request('GET', '/v1/sync'); }
+  layoutTile(body: Record<string, unknown>) { return this.request('POST', '/v1/layout/tile', body); }
+  async listSchedules() { return ((await this.request('GET', '/v1/schedules'))?.schedules ?? []) as any[]; }
+  addSchedule(body: Record<string, unknown>) { return this.request('POST', '/v1/schedules', body); }
+  removeSchedule(id: string) { return this.request('DELETE', `/v1/schedules/${encodeURIComponent(id)}`); }
+
+  // ---- statuses / extensions / audit ----
+  async listStatuses() { return ((await this.request('GET', '/v1/statuses'))?.statuses ?? []) as string[]; }
+  addStatus(name: string) { return this.request('POST', '/v1/statuses', { name }); }
+  renameStatus(from: string, to: string) { return this.request('PATCH', `/v1/statuses/${encodeURIComponent(from)}`, { name: to }); }
+  removeStatus(name: string) { return this.request('DELETE', `/v1/statuses/${encodeURIComponent(name)}`); }
+  async listExtensions() { return ((await this.request('GET', '/v1/extensions'))?.extensions ?? []) as any[]; }
+  installExtension(body: Record<string, unknown>) { return this.request('POST', '/v1/extensions/install', body); }
+  verifyExtension(id: string) { return this.request('GET', `/v1/extensions/${encodeURIComponent(id)}/verify`); }
+  removeExtension(id: string) { return this.request('DELETE', `/v1/extensions/${encodeURIComponent(id)}`); }
+  audit(opts: { verify?: boolean; limit?: number } = {}) {
+    const qs = [opts.verify ? 'verify=1' : '', opts.limit ? `limit=${opts.limit}` : ''].filter(Boolean).join('&');
+    return this.request('GET', '/v1/audit' + (qs ? `?${qs}` : ''));
+  }
 }
 
-/** Defensive: strip any proxy password before showing data to a human/LLM. */
+/** Defensive: strip any proxy/profile password before showing data to a human/LLM (recursive). */
 export function redact<T>(v: T): T {
   if (Array.isArray(v)) return v.map(redact) as any;
   if (v && typeof v === 'object') {
-    const o: any = { ...(v as any) };
-    if (o.proxy && typeof o.proxy === 'object' && 'password' in o.proxy) o.proxy = { ...o.proxy, password: '***' };
+    const o: any = {};
+    for (const [k, x] of Object.entries(v as any)) o[k] = k === 'password' && typeof x === 'string' && x ? '***' : redact(x);
     return o;
   }
   return v;

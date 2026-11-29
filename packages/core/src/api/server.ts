@@ -4,6 +4,13 @@ import type { AddressInfo } from 'node:net';
 import type { Launcher } from '../launcher/launcher.js';
 import { LauncherError } from '../launcher/launcher.js';
 import type { Profile, ProfileData, ProfileStore } from '../store/profileStore.js';
+import type { AuditLog } from '../features/audit.js';
+import type { StatusStore } from '../features/status.js';
+import type { ExtensionManager } from '../features/extensions.js';
+import type { CheckOptions } from '../proxy/check.js';
+import { HttpError } from './http.js';
+import { createFeatures, launcherHttpError, type CdpLike } from './features.js';
+import { bad, maskProxy, obj, validateProfileData } from './validate.js';
 
 export interface ApiOptions {
   launcher: Launcher;
@@ -12,9 +19,19 @@ export interface ApiOptions {
   host?: string;            // loopback only
   port?: number;            // default 50400
   rateLimitPerMin?: number; // default 120
+  /** Optional features (all disabled when omitted). */
+  statuses?: StatusStore;
+  extensions?: ExtensionManager;
+  audit?: AuditLog;
+  /** Persisted (encrypted) templates/history/schedules. Without it they live in memory only. */
+  state?: { dir: string; password: string };
+  /** Test hook: how to open a CDP connection to a running profile's browser endpoint. */
+  connectCdp?: (wsEndpoint: string) => Promise<CdpLike>;
+  /** Test hook / tuning for proxy checks (e.g. a fake fetchIpInfo). */
+  proxyCheck?: CheckOptions;
 }
 
-class HttpError extends Error { constructor(readonly status: number, msg: string) { super(msg); } }
+export type { CdpLike };
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 const MAX_BODY = 1024 * 1024;
@@ -33,7 +50,7 @@ function hostnameOf(hostHeader: string | undefined): string | undefined {
 }
 
 export function maskProfile(p: Profile): Profile {
-  return p.proxy?.password ? { ...p, proxy: { ...p.proxy, password: '***' } } : p;
+  return p.proxy?.password ? { ...p, proxy: maskProxy(p.proxy) } : p;
 }
 
 export function createApiServer(opts: ApiOptions) {
@@ -57,12 +74,12 @@ export function createApiServer(opts: ApiOptions) {
     res.end(s);
   }
 
-  async function readBody(req: IncomingMessage): Promise<any> {
+  async function readBody(req: IncomingMessage, max = MAX_BODY): Promise<any> {
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const c of req) {
       size += (c as Buffer).length;
-      if (size > MAX_BODY) throw new HttpError(413, 'Body too large');
+      if (size > max) throw new HttpError(413, 'Body too large');
       chunks.push(c as Buffer);
     }
     if (!size) return {};
@@ -79,24 +96,19 @@ export function createApiServer(opts: ApiOptions) {
     return p;
   }
 
-  function validateData(b: any, partial: boolean): Partial<ProfileData> {
-    const out: any = {};
-    if (!partial || 'name' in b) { if (typeof b.name !== 'string' || !b.name.trim()) throw new HttpError(400, 'name is required'); out.name = b.name; }
-    if (!partial || 'fingerprint' in b) {
-      const f = b.fingerprint;
-      if (!f || typeof f !== 'object' || typeof f.seed !== 'number' || !['windows', 'macos', 'linux'].includes(f.os)) throw new HttpError(400, 'fingerprint {seed, os} is required');
-      out.fingerprint = f;
-    }
-    if ('group' in b) out.group = b.group;
-    if ('notes' in b) out.notes = b.notes;
-    if ('tags' in b) { if (!Array.isArray(b.tags) || b.tags.some((t: unknown) => typeof t !== 'string')) throw new HttpError(400, 'tags must be string[]'); out.tags = b.tags; }
-    else if (!partial) out.tags = [];
-    if ('proxy' in b) {
-      const p = b.proxy;
-      if (p !== null && (typeof p !== 'object' || typeof p.host !== 'string' || typeof p.port !== 'number' || !['http', 'https', 'socks4', 'socks5'].includes(p.type))) throw new HttpError(400, 'invalid proxy');
-      out.proxy = p ?? undefined;
-    }
-    return out;
+  const features = createFeatures({ opts, send, readBody, requireProfile });
+  const validateData = (b: unknown, partial: boolean) => validateProfileData(obj(b, 'body'), partial, features.profileDeps());
+
+  /** Map a PATCH onto history events (never throws). */
+  function recordDiff(a: Profile, b: Profile) {
+    const j = (v: unknown) => JSON.stringify(v ?? null);
+    const m = (p?: Profile['proxy']) => (p ? maskProxy(p) : undefined);
+    if (a.name !== b.name) features.record('renamed', b.id, { before: a.name, after: b.name });
+    if (j(a.tags) !== j(b.tags)) features.record('tags_changed', b.id, { before: a.tags, after: b.tags });
+    if ((a.notes ?? '') !== (b.notes ?? '')) features.record('notes_changed', b.id, { details: { length: (b.notes ?? '').length } });
+    if ((a.group ?? '') !== (b.group ?? '')) features.record('group_changed', b.id, { before: a.group, after: b.group });
+    if (j(a.proxy) !== j(b.proxy)) features.record('proxy_changed', b.id, { before: m(a.proxy), after: m(b.proxy) });
+    if ((a.status ?? '') !== (b.status ?? '')) features.record('status_changed', b.id, { before: a.status, after: b.status });
   }
 
   async function route(req: IncomingMessage, res: ServerResponse) {
@@ -109,13 +121,17 @@ export function createApiServer(opts: ApiOptions) {
     if (r1 === 'status' && parts.length === 2 && method === 'GET') {
       return send(res, 200, { ok: true, engine: opts.launcher.engineId, running: opts.launcher.list().length });
     }
+    if (await features.handle(req, res, url, parts.slice(1), method)) return;
     if (r1 !== 'profiles') throw new HttpError(404, 'Not found');
 
     if (!id) {
       if (method === 'GET') return send(res, 200, { profiles: opts.store.list({ trash: url.searchParams.get('trash') === '1' }).map((p) => ({ ...maskProfile(p), state: opts.launcher.status(p.id) })) });
       if (method === 'POST') {
         const data = validateData(await readBody(req), false) as ProfileData;
-        return send(res, 201, maskProfile(opts.store.create(data)));
+        if (data.proxy?.password === '***') bad('A masked password ("***") is not a real password');
+        const created = opts.store.create(data);
+        features.record('created', created.id, { details: { name: created.name } });
+        return send(res, 201, maskProfile(created));
       }
       throw new HttpError(405, 'Method not allowed');
     }
@@ -127,12 +143,14 @@ export function createApiServer(opts: ApiOptions) {
         const patch = validateData(await readBody(req), true);
         // a masked password echoed back from GET means "unchanged"
         if (patch.proxy && patch.proxy.password === '***') patch.proxy = { ...patch.proxy, password: cur.proxy?.password };
-        return send(res, 200, maskProfile(opts.store.update(id, patch)));
+        const next = opts.store.update(id, patch);
+        recordDiff(cur, next);
+        return send(res, 200, maskProfile(next));
       }
       if (method === 'DELETE') {
         requireProfile(id);
         if (opts.launcher.status(id).running) throw new HttpError(409, 'Profile is running; stop it first');
-        if (url.searchParams.get('purge') === '1') opts.store.purge(id); else opts.store.trash(id);
+        if (url.searchParams.get('purge') === '1') opts.store.purge(id); else { opts.store.trash(id); features.record('trashed', id); }
         return send(res, 200, { ok: true });
       }
       throw new HttpError(405, 'Method not allowed');
@@ -141,24 +159,30 @@ export function createApiServer(opts: ApiOptions) {
     if (parts.length !== 4) throw new HttpError(404, 'Not found');
     if (action === 'state' && method === 'GET') { requireProfile(id); return send(res, 200, opts.launcher.status(id)); }
     if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
-    if (action === 'restore') { requireProfile(id); opts.store.restore(id); return send(res, 200, maskProfile(requireProfile(id))); }
+    if (action === 'restore') { requireProfile(id); opts.store.restore(id); features.record('restored', id); return send(res, 200, maskProfile(requireProfile(id))); }
     if (action === 'start') {
       requireProfile(id);
       const b = await readBody(req);
+      if (b.password !== undefined && (typeof b.password !== 'string' || b.password.length > 256)) bad('password must be a string');
+      features.throttle(id);
       try {
-        const i = await opts.launcher.start(id, { headless: b.headless === true });
+        const i = await opts.launcher.start(id, { headless: b.headless === true, password: b.password });
+        features.clearFailures(id);
+        features.record('started', id, { details: { headless: b.headless === true } });
         return send(res, 200, { port: i.port, wsEndpoint: i.wsEndpoint, pid: i.pid });
       } catch (e) {
         if (e instanceof LauncherError) {
-          const st = { not_found: 404, already_running: 409, trashed: 409, no_engine: 503, start_failed: 502 }[e.code];
-          throw new HttpError(st, e.message);
+          if (e.code === 'locked') features.failedPassword(id);
+          throw launcherHttpError(e);
         }
         throw e;
       }
     }
     if (action === 'stop') {
       requireProfile(id);
+      features.abortProfile(id);
       const stopped = await opts.launcher.stop(id);
+      if (stopped) features.record('stopped', id);
       return send(res, 200, { ok: true, wasRunning: stopped });
     }
     throw new HttpError(404, 'Not found');
@@ -190,8 +214,9 @@ export function createApiServer(opts: ApiOptions) {
         server.listen(opts.port ?? 50400, host, () => resolve({ host, port: (server.address() as AddressInfo).port }));
       });
     },
-    close(): Promise<void> {
-      return new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); });
+    async close(): Promise<void> {
+      await features.close();
+      await new Promise<void>((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); });
     },
   };
 }

@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import type { EngineAdapter, LaunchSpec } from './adapter.js';
+import { extensionArgs, startUrlArgs, type EngineAdapter, type LaunchSpec } from './adapter.js';
 
 /** Standard install locations of Chromium-based browsers on Windows. */
 export function findStockBrowser(): string | null {
@@ -25,11 +25,12 @@ export class StockChromiumAdapter implements EngineAdapter {
       `--remote-debugging-port=${spec.remoteDebuggingPort ?? 0}`,
       '--remote-allow-origins=http://127.0.0.1',
       '--no-first-run', '--no-default-browser-check', '--disable-sync',
-      'about:blank',
     ];
     if (fp.languages?.length) args.push(`--lang=${fp.languages[0]}`);
     if (spec.headless) args.push('--headless=new');
     if (spec.proxy) args.push(`--proxy-server=${spec.proxy.type}://${spec.proxy.host}:${spec.proxy.port}`);
+    args.push(...extensionArgs(spec));
+    args.push(...startUrlArgs(spec)); // URLs last
     return args;
   }
 }

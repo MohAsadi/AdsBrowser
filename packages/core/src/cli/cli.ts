@@ -1,7 +1,9 @@
+import { readFileSync, writeFileSync } from 'node:fs';
 import { ApiClient, ApiError, DEFAULT_URL, redact } from './client.js';
 
 export interface CliOut { write(s: string): void; error(s: string): void }
-export interface CliEnv { client?: ApiClient; out?: CliOut; env?: Record<string, string | undefined> }
+export interface CliFs { readFile(path: string): string; writeFile(path: string, data: string): void }
+export interface CliEnv { client?: ApiClient; out?: CliOut; env?: Record<string, string | undefined>; fs?: CliFs }
 
 export const EXIT = { OK: 0, ERROR: 1, USAGE: 2, AUTH: 3, UNREACHABLE: 4, NOT_FOUND: 5 } as const;
 
@@ -15,20 +17,45 @@ const HELP = [
   '  profiles list [--trash]',
   '  profiles get <id>',
   '  profiles create --name N [--os windows|macos|linux] [--seed N] [--tags a,b] [--notes T] [--group G]',
-  '  profiles update <id> [--name N] [--tags a,b] [--notes T] [--group G]',
+  '                  [--status S] [--start-pages u1,u2] [--extensions id1,id2]',
+  '  profiles update <id> [--name N] [--tags a,b] [--notes T] [--group G] [--status S|none] [--start-pages ..] [--extensions ..]',
+  '  profiles import --file F [--map name=0,proxy=Proxy] [--delimiter ,] [--default-name N] [--dry-run]',
+  '  profiles from-template --template ID [--count N] [--name N] [--first N] [--login L] [--email E] [--os OS]',
+  '  profiles quick [--name N] [--os OS] [--proxy P] [--start] [--headless]     (disposable; wiped on stop)',
+  '  profiles save-regular <id> [--name N]',
+  '  profiles password <id> (--new P [--old P] | --remove --old P)   (or env ABX_PROFILE_NEW_PASSWORD / ABX_PROFILE_PASSWORD)',
   '  profiles trash <id>',
   '  profiles restore <id>',
   '  profiles purge <id>',
-  '  start <id> [--headless]',
+  '  start <id> [--headless] [--password P]      (or env ABX_PROFILE_PASSWORD for protected profiles)',
   '  stop <id>',
   '  state <id>',
+  '  proxies parse (--file F | --text T)',
+  '  proxies check (--file F | --proxy P) [--concurrency N] [--timeout MS]',
+  '  proxies assign --ids a,b --file F [--mode random|everyN|manual] [--n N] [--only-working]',
+  '  templates list | create --file T.json | delete <id>',
+  '  cookies export <id> [--format json|netscape|header] [--out F]      (profile must be running)',
+  '  cookies import <id> --file F [--format json|netscape|header] [--domain D]',
+  '  history [--profile ID] [--action a,b] [--user U] [--from MS] [--to MS] [--limit N]',
+  '  bundle export --ids a,b --out F      (password: env ABX_BUNDLE_PASSWORD or --password-file F)',
+  '  bundle import --file F',
+  '  robot <id> (--sites a,b | --sites-file F) [--fraction all|half|third|random|0.5] [--dwell-min MS --dwell-max MS]',
+  '              [--block-media] [--accept-consent] [--no-scroll] [--no-shuffle] [--timeout MS]',
+  '  workflow <id> --file W.json [--timeout MS]',
+  '  abort <id>                           (abort a running robot/workflow)',
+  '  sync start --master ID --followers a,b | sync stop | sync status',
+  '  layout tile --count N --screen WxH [--mode grid|overlap] [--ids a,b]',
+  '  schedules list | add --file S.json | remove <id>',
+  '  statuses list | add <name> | rename <from> <to> | remove <name>',
+  '  extensions list | install (--zip P | --dir P) | verify <id> | remove <id>',
+  '  audit [--verify] [--limit N]',
   '',
   `API key: --key or ABX_API_KEY. URL: --url, ABX_API_URL, or ${DEFAULT_URL}.`,
   'Exit codes: 0 ok, 1 error, 2 usage, 3 auth, 4 unreachable, 5 not found.',
 ].join('\n');
 
 interface Parsed { pos: string[]; flags: Record<string, string | true> }
-const BOOL_FLAGS = new Set(['json', 'headless', 'trash', 'help']);
+const BOOL_FLAGS = new Set(['json', 'headless', 'trash', 'help', 'only-working', 'block-media', 'accept-consent', 'no-scroll', 'no-shuffle', 'dry-run', 'remove', 'verify', 'start']);
 
 class UsageError extends Error {}
 
@@ -75,9 +102,28 @@ export async function runCli(argv: string[], ctx: CliEnv = {}): Promise<number> 
     }
     const json = flags.json === true;
     const emit = (data: unknown, human: (d: any) => string) => out.write(json ? JSON.stringify(redact(data), null, 2) : human(redact(data)));
-    const need = (i: number) => { const v = pos[i]; if (!v) throw new UsageError('Missing <id>'); return v; };
+    const need = (i: number) => { const v = pos[i]; if (!v) throw new UsageError('Missing argument'); return v; };
     const line = (p: any) => `${p.id}\t${p.name}${p.tags?.length ? `\t[${p.tags.join(',')}]` : ''}${p.deletedAt ? '\t(trashed)' : ''}`;
     const [cmd, sub] = pos;
+    const fs: CliFs = ctx.fs ?? { readFile: (p) => readFileSync(p, 'utf8'), writeFile: (p, d) => writeFileSync(p, d, { encoding: 'utf8', mode: 0o600 }) };
+    /** Text from --file (or --<inline> when allowed). */
+    const readText = (f: Record<string, string | true>, inline?: string): string => {
+      const file = str(f, 'file'); const txt = inline ? str(f, inline) : undefined;
+      if (file !== undefined && txt !== undefined) throw new UsageError(`Use either --file or --${inline}`);
+      if (file !== undefined) { try { return fs.readFile(file); } catch { throw new UsageError(`Cannot read file: ${file}`); } }
+      if (txt !== undefined) return txt;
+      throw new UsageError(inline ? `--file or --${inline} is required` : '--file is required');
+    };
+    const parseJson = (t: string, what: string): Record<string, unknown> => {
+      try { const v = JSON.parse(t); if (v && typeof v === 'object' && !Array.isArray(v)) return v; } catch { /* fallthrough */ }
+      throw new UsageError(`${what} file must contain a JSON object`);
+    };
+    const bundlePassword = (): string => {
+      const pf = str(flags, 'password-file');
+      const pw = pf !== undefined ? fs.readFile(pf).replace(/\r?\n$/, '') : env.ABX_BUNDLE_PASSWORD;
+      if (!pw) throw new UsageError('Bundle password required: set ABX_BUNDLE_PASSWORD or pass --password-file');
+      return pw;
+    };
 
     if (cmd === 'status') {
       emit(await client.status(), (d) => `ok=${d.ok} engine=${d.engine} running=${d.running}`);
@@ -96,6 +142,9 @@ export async function runCli(argv: string[], ctx: CliEnv = {}): Promise<number> 
           const tags = str(flags, 'tags'); if (tags !== undefined) body.tags = csv(tags);
           const notes = str(flags, 'notes'); if (notes !== undefined) body.notes = notes;
           const group = str(flags, 'group'); if (group !== undefined) body.group = group;
+          const status = str(flags, 'status'); if (status !== undefined) body.status = status;
+          const sp = str(flags, 'start-pages'); if (sp !== undefined) body.startPages = csv(sp);
+          const ex = str(flags, 'extensions'); if (ex !== undefined) body.extensions = csv(ex);
           emit(await client.createProfile(body), (d) => `created ${line(d)}`);
           break;
         }
@@ -105,21 +154,187 @@ export async function runCli(argv: string[], ctx: CliEnv = {}): Promise<number> 
           const tags = str(flags, 'tags'); if (tags !== undefined) patch.tags = csv(tags);
           const notes = str(flags, 'notes'); if (notes !== undefined) patch.notes = notes;
           const group = str(flags, 'group'); if (group !== undefined) patch.group = group;
-          if (!Object.keys(patch).length) throw new UsageError('Nothing to update (use --name/--tags/--notes/--group)');
+          const status = str(flags, 'status'); if (status !== undefined) patch.status = status === 'none' ? null : status;
+          const sp = str(flags, 'start-pages'); if (sp !== undefined) patch.startPages = csv(sp);
+          const ex = str(flags, 'extensions'); if (ex !== undefined) patch.extensions = csv(ex);
+          if (!Object.keys(patch).length) throw new UsageError('Nothing to update (use --name/--tags/--notes/--group/--status/--start-pages/--extensions)');
           emit(await client.updateProfile(id, patch), (d) => `updated ${line(d)}`);
           break;
         }
         case 'trash': emit(await client.trashProfile(need(2)), () => 'trashed'); break;
         case 'restore': emit(await client.restoreProfile(need(2)), (d) => `restored ${line(d)}`); break;
         case 'purge': emit(await client.purgeProfile(need(2)), () => 'purged'); break;
+        case 'import': {
+          const map: Record<string, string | number> = {};
+          for (const part of csv(str(flags, 'map') ?? '')) {
+            const i = part.indexOf('=');
+            if (i < 1) throw new UsageError('--map expects field=column pairs, e.g. name=0,proxy=Proxy');
+            const v = part.slice(i + 1);
+            map[part.slice(0, i)] = /^\d+$/.test(v) ? Number(v) : v;
+          }
+          const body: Record<string, unknown> = { text: readText(flags), ...(Object.keys(map).length ? { columnMap: map } : {}) };
+          const dl = str(flags, 'delimiter'); if (dl !== undefined) body.delimiter = dl === 'tab' ? '\t' : dl;
+          const dn = str(flags, 'default-name'); if (dn !== undefined) body.defaultName = dn;
+          if (flags['dry-run'] === true) body.dryRun = true;
+          emit(await client.importProfiles(body), (d) => [`${d.dryRun ? 'would create' : 'created'} ${d.created.length}, errors ${d.errors.length}`, ...d.errors.map((e: any) => `  line ${e.line}: ${e.message}`)].join('\n'));
+          break;
+        }
+        case 'from-template': {
+          const t = str(flags, 'template'); if (!t) throw new UsageError('--template is required');
+          const body: Record<string, unknown> = { templateId: t };
+          const count = str(flags, 'count'); if (count !== undefined) body.count = Number(count);
+          const name = str(flags, 'name'); if (name !== undefined) body.name = name;
+          const first = str(flags, 'first'); if (first !== undefined) body.startCount = Number(first);
+          for (const k of ['login', 'email', 'os']) { const v = str(flags, k); if (v !== undefined) body[k] = v; }
+          emit(await client.fromTemplate(body), (d) => [`created ${d.created.length}`, ...d.created.map((c: any) => `  ${c.id}\t${c.name}`), ...d.errors.map((e: any) => `  #${e.index}: ${e.message}`)].join('\n'));
+          break;
+        }
+        case 'quick': {
+          const body: Record<string, unknown> = {};
+          const name = str(flags, 'name'); if (name !== undefined) body.name = name;
+          const os = str(flags, 'os'); if (os !== undefined) body.os = os;
+          const px = str(flags, 'proxy'); if (px !== undefined) body.proxy = px;
+          if (flags.start === true) body.start = true;
+          if (flags.headless === true) body.headless = true;
+          emit(await client.quickProfile(body), (d) => `quick ${line(d.profile)}${d.run ? `\tws=${d.run.wsEndpoint}` : ''}`);
+          break;
+        }
+        case 'save-regular': emit(await client.saveRegular(need(2), str(flags, 'name')), (d) => `saved ${line(d)}`); break;
+        case 'password': {
+          const id = need(2);
+          const oldPw = str(flags, 'old') ?? env.ABX_PROFILE_PASSWORD;
+          const body: Record<string, unknown> = {};
+          if (oldPw !== undefined) body.oldPassword = oldPw;
+          if (flags.remove === true) body.remove = true;
+          else {
+            const nw = str(flags, 'new') ?? env.ABX_PROFILE_NEW_PASSWORD;
+            if (nw === undefined) throw new UsageError('--new (or ABX_PROFILE_NEW_PASSWORD) or --remove is required');
+            body.newPassword = nw;
+          }
+          emit(await client.setPassword(id, body), (d) => (d.passwordProtected ? 'password set' : 'password removed'));
+          break;
+        }
         default: throw new UsageError(`Unknown profiles subcommand: ${sub ?? '(none)'}`);
       }
     } else if (cmd === 'start') {
-      emit(await client.startProfile(need(1), { headless: flags.headless === true }), (d) => `started pid=${d.pid} port=${d.port} ws=${d.wsEndpoint}`);
+      emit(await client.startProfile(need(1), { headless: flags.headless === true, password: str(flags, 'password') ?? env.ABX_PROFILE_PASSWORD }), (d) => `started pid=${d.pid} port=${d.port} ws=${d.wsEndpoint}`);
     } else if (cmd === 'stop') {
       emit(await client.stopProfile(need(1)), (d) => (d.wasRunning ? 'stopped' : 'was not running'));
     } else if (cmd === 'state') {
       emit(await client.profileState(need(1)), (d) => JSON.stringify(d));
+    } else if (cmd === 'proxies') {
+      if (sub === 'parse') {
+        emit(await client.parseProxies(readText(flags, 'text')), (d) => [`${d.proxies.length} valid, ${d.errors.length} invalid`, ...d.proxies.map((x: any) => `  line ${x.line}\t${x.proxy.type}://${x.proxy.host}:${x.proxy.port}`), ...d.errors.map((e: any) => `  line ${e.line}: ${e.error}`)].join('\n'));
+      } else if (sub === 'check') {
+        const px = str(flags, 'proxy');
+        const list = px !== undefined ? [px] : readText(flags, 'text').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+        const body: Record<string, unknown> = { proxies: list };
+        const c = str(flags, 'concurrency'); if (c !== undefined) body.concurrency = Number(c);
+        const t = str(flags, 'timeout'); if (t !== undefined) body.timeoutMs = Number(t);
+        emit(await client.checkProxies(body), (d) => d.results.map((r: any) => `${r.index}\t${r.ok ? 'OK ' : 'ERR'}\t${r.ok ? `${r.latencyMs}ms ${r.exitIp ?? ''} ${r.country ?? ''}` : r.error}`).join('\n'));
+      } else if (sub === 'assign') {
+        const ids = str(flags, 'ids'); if (!ids) throw new UsageError('--ids is required');
+        const proxies = readText(flags, 'text').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+        const body: Record<string, unknown> = { profileIds: csv(ids), proxies, mode: str(flags, 'mode') ?? 'everyN' };
+        const n = str(flags, 'n'); if (n !== undefined) body.n = Number(n);
+        if (flags['only-working'] === true) body.onlyWorking = true;
+        emit(await client.assignProxies(body), (d) => `assigned ${d.assigned.length}, unassigned ${d.unassigned.length}, missing ${d.missing.length}`);
+      } else throw new UsageError(`Unknown proxies subcommand: ${sub ?? '(none)'}`);
+    } else if (cmd === 'templates') {
+      if (sub === 'list') emit(await client.listTemplates(), (d) => d.map((t: any) => `${t.id}\t${t.name}\t${t.namePattern ?? ''}`).join('\n') || '(no templates)');
+      else if (sub === 'create') emit(await client.createTemplate(parseJson(readText(flags), 'template')), (d) => `created template ${d.id}\t${d.name}`);
+      else if (sub === 'delete') emit(await client.deleteTemplate(need(2)), () => 'deleted');
+      else throw new UsageError(`Unknown templates subcommand: ${sub ?? '(none)'}`);
+    } else if (cmd === 'cookies') {
+      if (sub === 'export') {
+        const d = await client.exportCookies(need(2), str(flags, 'format') ?? 'json');
+        const outFile = str(flags, 'out');
+        if (outFile) { fs.writeFile(outFile, d.data); out.write(`wrote ${d.count} cookies to ${outFile}`); }
+        else out.write(json ? JSON.stringify(d, null, 2) : d.data); // raw data on purpose: this is the export
+      } else if (sub === 'import') {
+        const body: Record<string, unknown> = { data: readText(flags) };
+        const f = str(flags, 'format'); if (f !== undefined) body.format = f;
+        const dom = str(flags, 'domain'); if (dom !== undefined) body.defaultDomain = dom;
+        emit(await client.importCookies(need(2), body), (d) => `imported ${d.imported} cookies`);
+      } else throw new UsageError(`Unknown cookies subcommand: ${sub ?? '(none)'}`);
+    } else if (cmd === 'history') {
+      const q: Record<string, string | undefined> = { profileId: str(flags, 'profile'), action: str(flags, 'action'), user: str(flags, 'user'), from: str(flags, 'from'), to: str(flags, 'to'), limit: str(flags, 'limit') };
+      emit(await client.history(q), (d) => d.events.map((e: any) => `${new Date(e.ts).toISOString()}\t${e.profileId}\t${e.action}\t${e.user}`).join('\n') || '(no events)');
+    } else if (cmd === 'bundle') {
+      if (sub === 'export') {
+        const ids = str(flags, 'ids'); if (!ids) throw new UsageError('--ids is required');
+        const outFile = str(flags, 'out'); if (!outFile) throw new UsageError('--out is required');
+        const d = await client.exportBundle({ ids: csv(ids), password: bundlePassword() });
+        fs.writeFile(outFile, d.bundle);
+        out.write(`exported ${d.profiles} profile(s) to ${outFile}`);
+      } else if (sub === 'import') {
+        emit(await client.importBundle({ bundle: readText(flags).trim(), password: bundlePassword() }), (d) => `imported ${d.created.length}, errors ${d.errors.length}`);
+      } else throw new UsageError(`Unknown bundle subcommand: ${sub ?? '(none)'}`);
+    } else if (cmd === 'robot') {
+      const id = need(1);
+      const sitesFile = str(flags, 'sites-file');
+      const sites = str(flags, 'sites') !== undefined ? csv(str(flags, 'sites')!) : sitesFile !== undefined ? fs.readFile(sitesFile).split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#')) : undefined;
+      if (!sites?.length) throw new UsageError('--sites or --sites-file is required');
+      const body: Record<string, unknown> = { sites };
+      const fr = str(flags, 'fraction'); if (fr !== undefined) body.fractionMode = /^[\d.]+$/.test(fr) ? Number(fr) : fr;
+      const dmin = str(flags, 'dwell-min'), dmax = str(flags, 'dwell-max');
+      if (dmin !== undefined || dmax !== undefined) body.dwellMs = { min: Number(dmin ?? dmax), max: Number(dmax ?? dmin) };
+      if (flags['block-media'] === true) body.blockMedia = true;
+      if (flags['accept-consent'] === true) body.acceptConsent = true;
+      if (flags['no-scroll'] === true) body.scroll = false;
+      if (flags['no-shuffle'] === true) body.shuffle = false;
+      const to = str(flags, 'timeout'); if (to !== undefined) body.timeoutMs = Number(to);
+      emit(await client.robot(id, body), (d) => [`visited ${d.visited}, ok ${d.ok}, failed ${d.failed}${d.aborted ? ' (aborted)' : ''}`, ...d.results.map((r: any) => `  ${r.ok ? 'OK ' : 'ERR'}\t${r.site}${r.error ? '\t' + r.error : ''}`)].join('\n'));
+    } else if (cmd === 'workflow') {
+      const body: Record<string, unknown> = { workflow: parseJson(readText(flags), 'workflow') };
+      const to = str(flags, 'timeout'); if (to !== undefined) body.timeoutMs = Number(to);
+      emit(await client.workflow(need(1), body), (d) => [`${d.ok ? 'ok' : 'FAILED'}${d.aborted ? ' (aborted)' : ''} in ${d.durationMs}ms${d.error ? ': ' + d.error : ''}`, ...d.logs.map((l: any) => `  ${l.path}\t${l.type}\t${l.status}${l.message ? '\t' + l.message : ''}`)].join('\n'));
+    } else if (cmd === 'abort') {
+      emit(await client.abortRun(need(1)), (d) => (d.wasBusy ? 'aborting' : 'nothing was running'));
+    } else if (cmd === 'sync') {
+      if (sub === 'start') {
+        const master = str(flags, 'master'), fo = str(flags, 'followers');
+        if (!master || !fo) throw new UsageError('--master and --followers are required');
+        emit(await client.syncStart({ master, followers: csv(fo) }), (d) => `sync started: master ${d.master}, ${d.followers.length} follower(s)`);
+      } else if (sub === 'stop') emit(await client.syncStop(), (d) => (d.wasRunning ? 'sync stopped' : 'no sync was running'));
+      else if (sub === 'status') emit(await client.syncStatus(), (d) => (d.running ? `running: master ${d.master}, followers ${d.followers.join(',')}` : 'not running'));
+      else throw new UsageError(`Unknown sync subcommand: ${sub ?? '(none)'}`);
+    } else if (cmd === 'layout') {
+      if (sub !== 'tile') throw new UsageError(`Unknown layout subcommand: ${sub ?? '(none)'}`);
+      const m = /^(\d+)x(\d+)$/.exec(str(flags, 'screen') ?? '');
+      if (!m) throw new UsageError('--screen WxH is required (e.g. 1920x1080)');
+      const body: Record<string, unknown> = { screen: { width: Number(m[1]), height: Number(m[2]) } };
+      const count = str(flags, 'count'); if (count !== undefined) body.count = Number(count);
+      const mode = str(flags, 'mode'); if (mode !== undefined) body.mode = mode;
+      const ids = str(flags, 'ids'); if (ids !== undefined) body.profileIds = csv(ids);
+      if (count === undefined && ids === undefined) throw new UsageError('--count or --ids is required');
+      emit(await client.layoutTile(body), (d) => `${d.rects.length} window(s), applied ${d.applied}\n` + d.rects.map((r: any) => `  ${r.x},${r.y} ${r.width}x${r.height}`).join('\n'));
+    } else if (cmd === 'schedules') {
+      if (sub === 'list') emit(await client.listSchedules(), (d) => d.map((s: any) => `${s.id}\t${s.task.type}\t${s.task.profileId}\t${JSON.stringify(s.schedule)}\t${s.nextRunAt ? new Date(s.nextRunAt).toISOString() : '-'}`).join('\n') || '(no schedules)');
+      else if (sub === 'add') emit(await client.addSchedule(parseJson(readText(flags), 'schedule')), (d) => `scheduled ${d.id}`);
+      else if (sub === 'remove') emit(await client.removeSchedule(need(2)), () => 'removed');
+      else throw new UsageError(`Unknown schedules subcommand: ${sub ?? '(none)'}`);
+    } else if (cmd === 'statuses') {
+      if (sub === 'list') emit(await client.listStatuses(), (d) => d.join('\n') || '(no statuses)');
+      else if (sub === 'add') emit(await client.addStatus(need(2)), () => 'added');
+      else if (sub === 'rename') emit(await client.renameStatus(need(2), need(3)), (d) => `renamed (${d.updated} profile(s) updated)`);
+      else if (sub === 'remove') emit(await client.removeStatus(need(2)), (d) => `removed (${d.cleared} profile(s) cleared)`);
+      else throw new UsageError(`Unknown statuses subcommand: ${sub ?? '(none)'}`);
+    } else if (cmd === 'extensions') {
+      if (sub === 'list') emit(await client.listExtensions(), (d) => d.map((e: any) => `${e.id}\t${e.name}\t${e.version}\t${e.warnings.length} warning(s)`).join('\n') || '(no extensions)');
+      else if (sub === 'install') {
+        const zip = str(flags, 'zip'), dir = str(flags, 'dir');
+        if ((zip === undefined) === (dir === undefined)) throw new UsageError('Provide exactly one of --zip or --dir');
+        emit(await client.installExtension(zip !== undefined ? { zipPath: zip } : { dir }), (d) => [`installed ${d.extension.id}\t${d.extension.name} ${d.extension.version}`, ...d.warnings.map((w: any) => `  [${w.severity}] ${w.message}`)].join('\n'));
+      } else if (sub === 'verify') emit(await client.verifyExtension(need(2)), (d) => (d.ok ? 'ok' : 'FAILED: ' + d.problems.join('; ')));
+      else if (sub === 'remove') emit(await client.removeExtension(need(2)), () => 'removed');
+      else throw new UsageError(`Unknown extensions subcommand: ${sub ?? '(none)'}`);
+    } else if (cmd === 'audit') {
+      const lim = str(flags, 'limit');
+      emit(await client.audit({ verify: flags.verify === true, limit: lim !== undefined ? Number(lim) : undefined }), (d) => [
+        ...(d.verify ? [`chain: ${d.verify.ok ? 'OK' : 'BROKEN'} (${d.verify.entries} entries${d.verify.reason ? ', ' + d.verify.reason : ''})`] : []),
+        ...d.entries.map((e: any) => `${new Date(e.ts).toISOString()}\t${e.action}\t${e.profileId ?? ''}`),
+      ].join('\n'));
     } else throw new UsageError(`Unknown command: ${cmd}`);
     return EXIT.OK;
   } catch (e) {
