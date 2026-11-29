@@ -99,11 +99,8 @@ async function load() {
     state.profiles = profiles;
     state.selected = new Set([...state.selected].filter((id) => profiles.some((p) => p.id === id)));
     state.states = {};
-    if (!state.trash) {
-      await Promise.all(profiles.map(async (p) => {
-        try { state.states[p.id] = await api('GET', `/profiles/${encodeURIComponent(p.id)}/state`); } catch { /* unknown */ }
-      }));
-    }
+    // The list response already carries each profile's running state (one request, no rate-limit pressure).
+    if (!state.trash) for (const p of profiles) state.states[p.id] = p.state;
     msg('');
   } catch (e) { msg(e.message, true); }
   render();

@@ -112,7 +112,7 @@ export function createApiServer(opts: ApiOptions) {
     if (r1 !== 'profiles') throw new HttpError(404, 'Not found');
 
     if (!id) {
-      if (method === 'GET') return send(res, 200, { profiles: opts.store.list({ trash: url.searchParams.get('trash') === '1' }).map(maskProfile) });
+      if (method === 'GET') return send(res, 200, { profiles: opts.store.list({ trash: url.searchParams.get('trash') === '1' }).map((p) => ({ ...maskProfile(p), state: opts.launcher.status(p.id) })) });
       if (method === 'POST') {
         const data = validateData(await readBody(req), false) as ProfileData;
         return send(res, 201, maskProfile(opts.store.create(data)));
