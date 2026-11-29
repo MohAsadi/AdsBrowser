@@ -1,0 +1,6 @@
+{
+  "name": "adsbrowser",
+  "private": true,
+  "workspaces": ["packages/*"],
+  "scripts": { "test": "npm -w @abx/core run test", "build": "npm -w @abx/core run build" }
+}
