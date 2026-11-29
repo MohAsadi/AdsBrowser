@@ -1,6 +1,9 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
-import type { EngineAdapter } from '../engine/adapter.js';
+import type { EngineAdapter, ProxyConfig } from '../engine/adapter.js';
+import { generateFingerprint, validateFingerprint, matchToIp } from '../fingerprint/index.js';
+import type { FullFingerprint, IpInfo } from '../fingerprint/index.js';
+import { LocalForwarder } from '../proxy/index.js';
 import type { ProfileStore } from '../store/profileStore.js';
 
 export interface LauncherOptions {
@@ -14,6 +17,8 @@ export interface LauncherOptions {
   startTimeoutMs?: number;
   /** Time to wait after a graceful kill before forcing (default 5000). */
   gracefulMs?: number;
+  /** Optional exit-IP lookup (opt-in: it contacts a third-party service). Enables tz/lang/geo/WebRTC matching. */
+  ipLookup?: (proxy: ProxyConfig) => Promise<IpInfo | undefined>;
 }
 
 export interface RunningInfo { profileId: string; pid: number; port: number; wsEndpoint: string; startedAt: number }
@@ -24,7 +29,7 @@ export class LauncherError extends Error {
   }
 }
 
-interface Entry { child: ChildProcess; info?: RunningInfo; exited: boolean; exitWaiters: Array<() => void> }
+interface Entry { forwarder?: LocalForwarder; child: ChildProcess; info?: RunningInfo; exited: boolean; exitWaiters: Array<() => void> }
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -69,13 +74,35 @@ export class Launcher {
     const binary = await this.opts.adapter.locate();
     if (!binary) throw new LauncherError('no_engine', 'Browser engine is not installed');
     const port = await freePort();
+
+    // Fingerprint: expand the stored {seed, os} into a full coherent fingerprint, apply explicit
+    // overrides, validate, and (if an IP lookup is configured) match tz/lang/geo/WebRTC to the exit IP.
+    const stored = profile.fingerprint as unknown as Record<string, unknown>;
+    let fp = { ...generateFingerprint({ seed: profile.fingerprint.seed, os: profile.fingerprint.os }) } as FullFingerprint;
+    for (const [k, v] of Object.entries(stored)) if (v !== undefined) (fp as unknown as Record<string, unknown>)[k] = v;
+    const problems = validateFingerprint(fp);
+    if (problems.length) throw new LauncherError('start_failed', 'Incoherent fingerprint: ' + problems.join('; '));
+
+    // Proxy: credentials never reach the command line; a loopback forwarder holds them.
+    let proxy = profile.proxy;
+    if (proxy) {
+      if (this.opts.ipLookup) {
+        const info = await this.opts.ipLookup(proxy).catch(() => undefined);
+        if (info) fp = matchToIp(info, fp);
+      }
+      const fwd = new LocalForwarder(proxy);
+      const { port: fport } = await fwd.start();
+      entry.forwarder = fwd;
+      proxy = { type: 'http', host: '127.0.0.1', port: fport };
+    }
+
     const args = [
       ...(this.opts.spawnPrefixArgs ?? []),
       ...this.opts.adapter.buildLaunchArgs({
         profileId,
         userDataDir: this.opts.store.userDataDir(profileId),
-        fingerprint: profile.fingerprint,
-        proxy: profile.proxy,
+        fingerprint: fp,
+        proxy,
         headless: o.headless,
         remoteDebuggingPort: port,
       }),
@@ -86,6 +113,7 @@ export class Launcher {
     child.once('error', (e) => { spawnErr = e; });
     child.once('exit', () => {
       entry.exited = true;
+      void entry.forwarder?.stop();
       if (this.entries.get(profileId) === entry) this.entries.delete(profileId);
       for (const w of entry.exitWaiters.splice(0)) w();
     });
@@ -99,6 +127,7 @@ export class Launcher {
     }
     if (!ws) {
       await this.kill(entry);
+      await entry.forwarder?.stop();
       this.entries.delete(profileId);
       throw new LauncherError('start_failed', spawnErr ? `Failed to spawn engine: ${spawnErr.message}` : 'Engine did not expose a debugging endpoint');
     }

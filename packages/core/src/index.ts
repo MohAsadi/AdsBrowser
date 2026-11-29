@@ -10,3 +10,4 @@ export * as cli from './cli/index.js';
 export * as mcp from './mcp/index.js';
 export * as ui from './ui/index.js';
 export * as automation from './automation/index.js';
+export * from './engine/stockChromium.js';
