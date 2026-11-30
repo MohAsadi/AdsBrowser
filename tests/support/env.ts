@@ -28,3 +28,7 @@ export const C = {
   isolation: '5-isolation-purge',
   security: '6-security',
 } as const;
+
+/** Surfaces whose engine spoofing is switched OFF (diagnostics, ABX_DISABLE_SPOOFING=canvas,...): results for them are real hardware. */
+export const DISABLED_SPOOFING = (process.env.ABX_DISABLE_SPOOFING ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+export const CANVAS_SPOOF_OFF = DISABLED_SPOOFING.includes('canvas');

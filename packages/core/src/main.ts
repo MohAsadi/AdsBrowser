@@ -6,6 +6,7 @@
  *   ABX_PASSWORD     master password (required; never logged)
  *   ABX_DATA_DIR     data directory (default: ./abx-data)
  *   ABX_ENGINE_PATH  path to a patched-Chromium binary you have vetted yourself
+ *   ABX_DISABLE_SPOOFING  diagnostics: comma list of font,audio,canvas,clientrects,gpu passed as --disable-spoofing (real hardware leaks)
  *   ABX_ENGINE       fingerprint-chromium | stock (default: stock when no ABX_ENGINE_PATH)
  *   ABX_GEO_MATCH=0  opt OUT of the default exit-IP lookup (ipwho.is/ipapi.co through the proxy, cross-checked) used to match
  *                        tz/lang/geo/WebRTC for proxied profiles. Default ON; a failed lookup refuses the launch (fail closed).
@@ -68,7 +69,13 @@ async function main() {
   // ABX_ENGINE=fingerprint-chromium (needs ABX_ENGINE_PATH) | stock (installed Chrome/Edge, or ABX_ENGINE_PATH).
   // Default: fingerprint-chromium if ABX_ENGINE_PATH is set, otherwise stock.
   const engineName = process.env.ABX_ENGINE ?? (enginePath ? 'fingerprint-chromium' : 'stock');
-  const adapter = engineName === 'stock' ? new StockChromiumAdapter(enginePath || undefined) : new FingerprintChromiumAdapter(enginePath);
+  // Diagnostics only: ABX_DISABLE_SPOOFING=<comma list of font,audio,canvas,clientrects,gpu> maps to the engine's --disable-spoofing.
+  const spoofAllowed = new Set(['font', 'audio', 'canvas', 'clientrects', 'gpu']);
+  const disableSpoofing = (process.env.ABX_DISABLE_SPOOFING ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  const badSpoof = disableSpoofing.filter((x) => !spoofAllowed.has(x));
+  if (badSpoof.length) { console.error(`ABX_DISABLE_SPOOFING: unknown value(s) ${badSpoof.join(',')}; allowed: ${[...spoofAllowed].join(',')}`); process.exit(2); }
+  if (disableSpoofing.length) console.warn(`[abx] engine spoofing DISABLED for: ${disableSpoofing.join(',')} (diagnostics only; these surfaces expose the real hardware)`);
+  const adapter = engineName === 'stock' ? new StockChromiumAdapter(enginePath || undefined) : new FingerprintChromiumAdapter(enginePath, { disableSpoofing });
   if (engineName === 'stock') console.warn('[abx] STOCK engine: isolation, proxy and automation only. NO fingerprint spoofing (stock Chrome ignores it).');
   // Geo-sync is ON by default for proxied profiles: the exit IP is looked up THROUGH the proxy (ipwho.is + ipapi.co over HTTPS,
   // cross-checked) before launch to match timezone/language/geolocation/WebRTC. PRIVACY TRADE-OFF: this sends the proxy's exit IP

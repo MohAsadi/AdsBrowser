@@ -12,10 +12,11 @@ import { join } from 'node:path';
 import { request as httpRequest } from 'node:http';
 import { chromium } from 'playwright-core';
 import puppeteer from 'puppeteer-core';
-import { ACCEPT_OS, C, CHROMEDRIVER_PATH, CONCURRENCY, ENGINE_PATH, HEADFUL, ONLINE, PROXY, API_PORT, UI_PORT } from './support/env.js';
+import { ACCEPT_OS, C, CANVAS_SPOOF_OFF, CHROMEDRIVER_PATH, CONCURRENCY, ENGINE_PATH, HEADFUL, ONLINE, PROXY, API_PORT, UI_PORT } from './support/env.js';
 import { evidence, finalizeReport, record, type Status } from './support/report.js';
 import { startStack, listListeners, parseListeners, isLoopbackHost, isWildcardHost, until, sleep, type Stack } from './support/stack.js';
 import { startSite, type Site } from './support/site.js';
+import { runPreflight, HANG_DIAGNOSIS } from './support/preflight.js';
 import { openPage, hostTimeZone, tzOffsetMinutes } from './support/browser.js';
 import { visit, labelledHashes, hexTokens, parseCreep, consistencyFlags } from './support/online.js';
 
@@ -52,7 +53,14 @@ const fpOs = ACCEPT_OS;
 beforeAll(async () => {
   site = await startSite();
   stack = await startStack();
-}, 120_000);
+  if (stack.patched) {
+    // Engine preflight (once, before any engine-dependent test): fail fast instead of 30 s timeouts per test.
+    const pf = await runPreflight(stack, site);
+    if (pf.canvasTextHang) stack.gate = HANG_DIAGNOSIS;
+    else if (!pf.ok) stack.gate = `engine preflight failed (see tests/evidence/engine-preflight.json): ${JSON.stringify(pf.primitives).slice(0, 400)}`;
+    console.log(`[acceptance] engine preflight: ${pf.ok ? 'OK' : 'FAILED'} in ${pf.totalMs} ms ${JSON.stringify(Object.fromEntries(Object.entries(pf.primitives).map(([k, v]) => [k, `${v.status}/${v.ms}ms`])))}`);
+  }
+}, 180_000);
 afterAll(async () => {
   const eng = stack?.engine ?? 'not started';
   const log = stack?.log?.() ?? '';
@@ -119,7 +127,10 @@ describe('1 stability', () => {
     const details = { engine: stack.engine, patched: stack.patched, runs: runs.length, identical, table, perRun: runs.map((r) => r.local) };
     evidence(C.stability, 'local-hashes.json', details);
     if (!stack.patched) throw new Skip(`${NEEDS_ENGINE}. Observed on stock: ${identical ? 'all 10 runs identical (real hardware determinism, not spoof stability)' : 'DIFFERENCES across runs'}`, details);
-    must(identical, `hash drift across 10 launches: ${keys.filter((k) => table[k]!.distinct !== 1).join(', ')}`, details);
+    const checked = CANVAS_SPOOF_OFF ? keys.filter((k) => k !== 'canvas' && k !== 'canvasPixels') : keys;
+    const drifted = checked.filter((k) => table[k]!.distinct !== 1);
+    must(!drifted.length, `hash drift across 10 launches: ${drifted.join(', ')}`, details);
+    if (CANVAS_SPOOF_OFF) throw new Skip('canvas spoofing disabled: result would be hardware determinism, not spoof stability', { ...details, nonCanvasIdentical: true, note: 'webgl/audio/clientRects were identical across 10 launches (asserted); canvas/canvasPixels not counted' });
     return { reason: '100% identical across 10 launches (canvas, canvasPixels, webgl params/vendor/render, audio, clientRects)', details };
   }, 15 * 60_000);
 
@@ -169,7 +180,7 @@ describe('2 uniqueness & anti-tamper', () => {
       try { out.push({ id, seed, h: flat(await probeRunning(st.wsEndpoint)) }); } finally { await stack.stop(id); }
     });
     uniq.profiles = out;
-    const dims: (keyof Flat)[] = ['canvas', 'canvasPixels', 'webglRender', 'audio'];
+    const dims: (keyof Flat)[] = CANVAS_SPOOF_OFF ? ['webglRender', 'audio'] : ['canvas', 'canvasPixels', 'webglRender', 'audio'];
     const collisions: Record<string, string[][]> = {};
     for (const d of [...dims, 'webglParams', 'webglVendorRenderer', 'rects'] as (keyof Flat)[]) {
       const m = new Map<string, string[]>();
@@ -178,14 +189,16 @@ describe('2 uniqueness & anti-tamper', () => {
       if (dup.length) collisions[d] = dup;
     }
     const tuple = new Map<string, number>();
-    for (const p of out) { const k = [p.h.canvas, p.h.webglRender, p.h.audio].join('|'); tuple.set(k, (tuple.get(k) ?? 0) + 1); }
+    for (const p of out) { const k = [CANVAS_SPOOF_OFF ? '' : p.h.canvas, p.h.webglRender, p.h.audio].join('|'); tuple.set(k, (tuple.get(k) ?? 0) + 1); }
     const tupleDup = [...tuple.values()].filter((n) => n > 1).length;
-    const details = { engine: stack.engine, profiles: out.length, collisions, tupleCollisions: tupleDup, hashes: out.map((p) => ({ seed: p.seed, ...p.h })) };
+    const canvasCollided = CANVAS_SPOOF_OFF ? ['canvas', 'canvasPixels'].map((d) => ({ dim: d, distinct: new Set(out.map((p) => p.h[d as keyof Flat])).size, of: out.length })) : undefined;
+    const details = { engine: stack.engine, profiles: out.length, collisions, tupleCollisions: tupleDup, canvasSpoofingDisabled: CANVAS_SPOOF_OFF, canvasNotDifferentiating: canvasCollided, hashes: out.map((p) => ({ seed: p.seed, ...p.h })) };
     evidence(C.uniqueness, 'hash-matrix.json', details);
     must(out.length === 50, `only ${out.length}/50 profiles probed`, details);
     const hard = dims.filter((d) => collisions[d]);
-    must(!hard.length && tupleDup === 0, `hash collisions across profiles: ${hard.join(', ') || 'tuple'} (webglParams/vendor/rects collisions are informational: shared GPU preset)`, details);
-    return { reason: 'canvas, canvasPixels, webgl render and audio hashes pairwise unique over 50 seeds; tuples unique', details: { ...details, hashes: undefined } };
+    const distinctCounts = Object.fromEntries(dims.map((d) => [d, new Set(out.map((p) => p.h[d])).size]));
+    must(!hard.length && tupleDup === 0, `hash collisions across profiles: ${hard.map((d) => `${d} (${distinctCounts[d]} distinct of ${out.length})`).join(', ') || 'tuple'} (webglParams/vendor/rects collisions are informational: shared GPU preset)`, details);
+    return { reason: CANVAS_SPOOF_OFF ? 'canvas spoofing disabled: canvas/canvasPixels collided as expected (real hardware, not counted); webgl render and audio unique over 50 seeds' : 'canvas, canvasPixels, webgl render and audio hashes pairwise unique over 50 seeds; tuples unique', details: { ...details, hashes: undefined } };
   }, 40 * 60_000);
 
   accept(C.uniqueness, 'local anti-tamper probe: overridden APIs look native (no in-page lies)', async () => {
@@ -222,7 +235,7 @@ describe('2 uniqueness & anti-tamper', () => {
           const iframe = document.createElement('iframe'); document.body.appendChild(iframe);
           const cw = iframe.contentWindow;
           if (cw.HTMLCanvasElement.prototype.toDataURL.toString() !== HTMLCanvasElement.prototype.toDataURL.toString()) bad.push('iframe: toDataURL differs from top');
-          if (cw.Navigator.prototype.hardwareConcurrency === undefined) bad.push('iframe: navigator missing');
+          if (!Object.getOwnPropertyDescriptor(cw.Navigator.prototype, 'hardwareConcurrency')) bad.push('iframe: Navigator.prototype.hardwareConcurrency descriptor missing');
           const ih = cw.navigator.hardwareConcurrency, it = cw.Intl.DateTimeFormat().resolvedOptions().timeZone;
           if (ih !== navigator.hardwareConcurrency) bad.push('iframe hardwareConcurrency ' + ih + ' != top ' + navigator.hardwareConcurrency);
           if (it !== Intl.DateTimeFormat().resolvedOptions().timeZone) bad.push('iframe timezone differs from top');

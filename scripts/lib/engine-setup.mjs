@@ -18,6 +18,19 @@ export const PINNED_RELEASES = {
     size: 193743241,
     sha256: '4d549c326e51ebbabf562fd365eb5380d9d4a81200da2c60f075c688d9a77e03',
   },
+  // Older releases: pinned from the live GitHub release metadata (digests re-checked via --dry-run on 2026-11-30).
+  '148.0.7778.215': {
+    published: '2026-06-21',
+    asset: 'ungoogled-chromium_148.0.7778.215-1.1_windows_x64.zip',
+    size: 189767686,
+    sha256: '9ef3f471b7a6641b4224532522b29141ce3746e27d55788d88e2fd951f362579',
+  },
+  '144.0.7559.132': {
+    published: '2026-02-27',
+    asset: 'ungoogled-chromium_144.0.7559.132-1.1_windows_x64.zip',
+    size: 176796270,
+    sha256: 'ab409667ca7ec3d67a060f1ffea8bd3a450b71ed54d17b361024986e7edd0996',
+  },
 };
 export const DEFAULT_TAG = '150.0.7871.186';
 

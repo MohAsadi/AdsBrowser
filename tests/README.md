@@ -56,8 +56,20 @@ Extra vitest args go after `--`, e.g. `npm run acceptance -- -t "isolation"`.
 | `ABX_ACCEPT_ONLINE=1` | allows visits to browserleaks, CreepJS, Pixelscan, BrowserScan, Iphey |
 | `CHROMEDRIVER_PATH` | enables the Selenium test (needs `selenium-webdriver` installed by you; never a dependency, nothing is downloaded) |
 | `ABX_ACCEPT_HEADFUL=1` | start browsers headful instead of headless |
+| `ABX_DISABLE_SPOOFING` | diagnostics only, passed to the server (engine `--disable-spoofing`): comma list of `font,audio,canvas,clientrects,gpu`; anything else aborts startup. With `canvas`: stability is reported `skipped` ("hardware determinism, not spoof stability") and uniqueness ignores canvas/canvasPixels (collision recorded as expected) |
 | `ABX_ACCEPT_OS` | OS the audited profiles claim: `windows` (default), `macos`, `linux` |
 | `ABX_ACCEPT_CONCURRENCY` | parallel launches in the 50-profile test (default 1, max 6) |
+
+## Engine preflight (patched engine only)
+Before any engine-dependent test, `tests/support/preflight.ts` starts a fresh profile through the same stack and, in a NEW page target per
+primitive (6 s `Runtime.evaluate` timeout, hung target closed with `Target.closeTarget`, ~30 s total budget), runs: canvas `fillText`+`toDataURL`/`getImageData`,
+then (only if that worked) WebGL parameter read, OfflineAudioContext render and `getBoundingClientRect`. The result (engine path/version/sha256 from
+`engines/engine-lock.json`, flags/state, per-primitive `ok|hung|error|not-run` + ms) is written to `tests/evidence/engine-preflight.json`.
+If the preflight fails, every test that launches a browser **fails fast** (status `fail`, never pass/skip) with the diagnosis instead of waiting 30 s each.
+
+**Known upstream finding** (fingerprint-chromium 150.0.7871.186, Windows 11): with `--fingerprint=<seed>` (any seed, headless or headful, any platform/brand flags)
+the page main thread hangs forever on the first canvas 2D `fillText()` followed by a readback; `--disable-spoofing=canvas` works. Workarounds:
+`$env:ABX_DISABLE_SPOOFING='canvas'; npm run acceptance` to test the remaining criteria, or try another engine release (`scripts/setup-engine.mjs --release <tag>`).
 
 ## Reading `tests/evidence/report.json`
 

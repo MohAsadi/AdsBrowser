@@ -52,7 +52,11 @@ export interface Stack {
   patched: boolean;
   api(method: string, path: string, body?: unknown, o?: { key?: string | null; headers?: Record<string, string> }): Promise<ApiRes>;
   newProfile(name: string, fingerprint: Record<string, unknown>, extra?: Record<string, unknown>): Promise<string>;
+  /** Set by the suite when the engine preflight failed: start() then fails fast with this diagnosis. */
+  gate?: string;
   start(id: string): Promise<Started>;
+  /** start() without the preflight gate (used by the preflight itself). */
+  startRaw(id: string): Promise<Started>;
   stop(id: string): Promise<void>;
   /** All PIDs that belong to this stack: the server plus every process holding our temp dir in its command line. */
   ownPids(): Promise<number[]>;
@@ -66,6 +70,7 @@ export async function startStack(): Promise<Stack> {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.ABX_ACCEPT_PROXY; // the server never needs it
   Object.assign(env, { ABX_DATA_DIR: join(dir, 'data'), ABX_API_KEY: key, ABX_PASSWORD: randomBytes(18).toString('hex'), ABX_API_PORT: String(API_PORT), ABX_UI_PORT: String(UI_PORT) });
+  if (process.env.ABX_DISABLE_SPOOFING) env.ABX_DISABLE_SPOOFING = process.env.ABX_DISABLE_SPOOFING; // diagnostics: passed through to the spawned server
   const child: ChildProcess = spawn(process.execPath, [MAIN_JS], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   let out = '';
   const redact = (s: string) => s.split(key).join('<key>');
@@ -83,7 +88,7 @@ export async function startStack(): Promise<Stack> {
       try { r = await fetch(base + path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined }); }
       catch (e) { if (attempt < 3 && /ECONNRESET|UND_ERR_SOCKET|fetch failed/i.test(String((e as any)?.cause?.code ?? e))) { await sleep(300); continue; } throw e; } // stale keep-alive socket closed by the server
       let j: any; try { j = await r.json(); } catch { /* empty */ }
-      if (r.status === 429 && attempt < 6) { await sleep(2500); continue; } // API rate limiter: back off, never hammer
+      if (r.status === 429 && attempt < 30) { await sleep(2500); continue; } // API rate limiter (120 writes/min fixed window): back off up to ~75 s so the window resets, never hammer
       return { s: r.status, j };
     }
   };
@@ -109,6 +114,10 @@ export async function startStack(): Promise<Stack> {
       return r.j.id as string;
     },
     async start(id) {
+      if (stack.gate) throw new Error(stack.gate);
+      return stack.startRaw(id);
+    },
+    async startRaw(id) {
       const r = await api('POST', `/profiles/${id}/start`, { headless: !HEADFUL });
       if (r.s !== 200) throw new Error(`start ${id} failed: ${r.s} ${JSON.stringify(r.j)}`);
       started.add(id);
