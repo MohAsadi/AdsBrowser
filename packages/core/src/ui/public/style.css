@@ -68,3 +68,6 @@ ul.plain li { display: flex; gap: 8px; align-items: center; padding: 3px 0; }
 .warn-info { color: var(--muted); }
 .ok { color: var(--ok); }
 .view-pad { padding: 8px 0; }
+
+.warn { margin: 0; padding: 8px 16px; background: #fff3cd; color: #4d3b00; border-bottom: 2px solid #e0a800; }
+@media (prefers-color-scheme: dark) { .warn { background: #3d3000; color: #ffe08a; border-color: #b38600; } }

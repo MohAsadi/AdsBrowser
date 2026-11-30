@@ -1,4 +1,5 @@
 /** Synchronizer: mirror a master page's input onto follower pages over CDP, plus window tiling. */
+import { randomBytes } from 'node:crypto';
 import type { CdpClient, CdpTransport } from './cdp.js';
 import { defaultSleep, typeHuman, type Rng, type Sleep } from './human.js';
 
@@ -39,7 +40,7 @@ export async function applyLayout(client: CdpClient, targetIds: string[], rects:
 export interface SyncMember { id: string; page: CdpTransport; /** Designated text for this window. */ text?: string }
 
 export type SyncEvent =
-  | { t: 'click'; x: number; y: number; button?: number; vw?: number; vh?: number }
+  | { t: 'click'; x: number; y: number; button?: number; vw?: number; vh?: number; /** CSS path of the clicked element */ sel?: string; /** position inside the element's box, in percent */ ox?: number; oy?: number }
   | { t: 'text'; text: string }
   | { t: 'key'; key: string; code?: string }
   | { t: 'scroll'; x: number; y: number }
@@ -48,7 +49,8 @@ export type SyncEvent =
 export interface SynchronizerOptions {
   master: SyncMember;
   followers: SyncMember[];
-  bindingName?: string; // default __abxSync
+  /** Binding name; default is a random per-session name (never guessable by page content). */
+  bindingName?: string;
   onError?: (memberId: string, err: Error, ev?: SyncEvent) => void;
   onEvent?: (ev: SyncEvent) => void;
   rng?: Rng;
@@ -57,6 +59,8 @@ export interface SynchronizerOptions {
   humanize?: boolean;
 }
 
+const MAX_TEXT = 1000, MAX_URL = 2048, MAX_COORD = 100_000, MAX_SCROLL = 10_000_000, MAX_PAYLOAD = 8192;
+
 const KEY_CODES: Record<string, number> = {
   Enter: 13, Backspace: 8, Tab: 9, Escape: 27, Delete: 46, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
   Home: 36, End: 35, PageUp: 33, PageDown: 34,
@@ -64,18 +68,84 @@ const KEY_CODES: Record<string, number> = {
 
 export function captureScript(binding: string): string {
   return `(() => {
-  if (window.__abxSyncInstalled) return; window.__abxSyncInstalled = true;
+  const flag = ${JSON.stringify(binding + '_i')};
+  if (window[flag]) return;
+  const bn = ${JSON.stringify(binding)};
+  const fn = window[bn];
+  if (typeof fn !== 'function') return;
+  try { Object.defineProperty(window, flag, { value: true }); } catch (e) { return; }
+  try { delete window[bn]; } catch (e) {}
   const special = ${JSON.stringify(Object.keys(KEY_CODES))};
-  const send = (o) => { try { window[${JSON.stringify(binding)}](JSON.stringify(o)); } catch (e) {} };
-  addEventListener('click', (e) => send({ t: 'click', x: e.clientX, y: e.clientY, button: e.button, vw: innerWidth, vh: innerHeight }), true);
+  const send = (o) => { try { fn(JSON.stringify(o)); } catch (e) {} };
+  const cssPath = (el) => {
+    const parts = [];
+    for (let n = el; n && n.nodeType === 1 && n !== document.documentElement; n = n.parentElement) {
+      let i = 1; for (let s = n.previousElementSibling; s; s = s.previousElementSibling) if (s.localName === n.localName) i++;
+      parts.unshift(CSS.escape(n.localName) + ':nth-of-type(' + i + ')');
+      if (parts.length > 40) return null;
+    }
+    return 'html > ' + parts.join(' > ');
+  };
+  addEventListener('click', (e) => {
+    if (!e.isTrusted) return;
+    const o = { t: 'click', x: e.clientX, y: e.clientY, button: e.button, vw: innerWidth, vh: innerHeight };
+    try {
+      const el = e.target;
+      if (el && el.nodeType === 1 && el !== document.documentElement && el !== document.body) {
+        const r = el.getBoundingClientRect(); const sel = cssPath(el);
+        if (sel && sel.length <= 1000 && r.width > 0 && r.height > 0) { o.sel = sel; o.ox = Math.min(100, Math.max(0, (e.clientX - r.left) / r.width * 100)); o.oy = Math.min(100, Math.max(0, (e.clientY - r.top) / r.height * 100)); }
+      }
+    } catch (err) {}
+    send(o);
+  }, true);
   addEventListener('keydown', (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!e.isTrusted || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key.length === 1) send({ t: 'text', text: e.key });
     else if (special.includes(e.key)) send({ t: 'key', key: e.key, code: e.code });
   }, true);
-  addEventListener('paste', (e) => { const t = e.clipboardData && e.clipboardData.getData('text'); if (t) send({ t: 'text', text: t }); }, true);
-  let st; addEventListener('scroll', (e) => { if (e.target !== document) return; clearTimeout(st); st = setTimeout(() => send({ t: 'scroll', x: scrollX, y: scrollY }), 80); }, true);
+  addEventListener('paste', (e) => { if (!e.isTrusted) return; const t = e.clipboardData && e.clipboardData.getData('text'); if (t && t.length <= ${MAX_TEXT}) send({ t: 'text', text: t }); }, true);
+  let st; addEventListener('scroll', (e) => { if (!e.isTrusted || e.target !== document) return; clearTimeout(st); st = setTimeout(() => send({ t: 'scroll', x: scrollX, y: scrollY }), 80); }, true);
 })()`;
+}
+
+/** Only http(s) and about:blank may be replayed on followers. */
+export function isSafeNavUrl(u: unknown): u is string {
+  if (typeof u !== 'string' || u.length === 0 || u.length > MAX_URL) return false;
+  if (u === 'about:blank') return true;
+  try { const p = new URL(u).protocol; return p === 'http:' || p === 'https:'; } catch { return false; }
+}
+
+const isRec = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+const numIn = (v: unknown, min: number, max: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
+
+/** Strict schema check of an untrusted sync event. Returns a fresh clean object, or null. */
+export function parseSyncEvent(raw: unknown): SyncEvent | null {
+  if (!isRec(raw) || typeof raw.t !== 'string') return null;
+  switch (raw.t) {
+    case 'click': {
+      if (!numIn(raw.x, -MAX_COORD, MAX_COORD) || !numIn(raw.y, -MAX_COORD, MAX_COORD)) return null;
+      const ev: SyncEvent = { t: 'click', x: raw.x, y: raw.y };
+      if (raw.button !== undefined) { if (raw.button !== 0 && raw.button !== 1 && raw.button !== 2) return null; ev.button = raw.button; }
+      if (raw.vw !== undefined || raw.vh !== undefined) {
+        if (!numIn(raw.vw, 1, MAX_COORD) || !numIn(raw.vh, 1, MAX_COORD)) return null;
+        ev.vw = raw.vw; ev.vh = raw.vh;
+      }
+      if (raw.sel !== undefined) {
+        if (typeof raw.sel !== 'string' || raw.sel.length === 0 || raw.sel.length > 1000 || !numIn(raw.ox, 0, 100) || !numIn(raw.oy, 0, 100)) return null;
+        ev.sel = raw.sel; ev.ox = raw.ox; ev.oy = raw.oy;
+      }
+      return ev;
+    }
+    case 'text': return typeof raw.text === 'string' && raw.text.length > 0 && raw.text.length <= MAX_TEXT ? { t: 'text', text: raw.text } : null;
+    case 'key': {
+      if (typeof raw.key !== 'string' || !Object.prototype.hasOwnProperty.call(KEY_CODES, raw.key)) return null;
+      if (raw.code !== undefined && (typeof raw.code !== 'string' || !/^[A-Za-z0-9]{1,32}$/.test(raw.code))) return null;
+      return { t: 'key', key: raw.key, ...(raw.code !== undefined ? { code: raw.code as string } : {}) };
+    }
+    case 'scroll': return numIn(raw.x, 0, MAX_SCROLL) && numIn(raw.y, 0, MAX_SCROLL) ? { t: 'scroll', x: raw.x, y: raw.y } : null;
+    case 'navigate': return isSafeNavUrl(raw.url) ? { t: 'navigate', url: raw.url } : null;
+    default: return null;
+  }
 }
 
 export class Synchronizer {
@@ -88,10 +158,13 @@ export class Synchronizer {
   private viewport = new Map<string, { w: number; h: number } | null>();
   readonly binding: string;
   replayed = 0;
+  /** Default-world execution contexts of the master page: contextId -> frameId. */
+  private contexts = new Map<number, string>();
+  private mainFrameId?: string;
 
   constructor(private readonly o: SynchronizerOptions) {
     this.followers = [...o.followers];
-    this.binding = o.bindingName ?? '__abxSync';
+    this.binding = o.bindingName ?? '__abx_' + randomBytes(12).toString('hex');
   }
 
   get isRunning() { return this.running; }
@@ -103,19 +176,30 @@ export class Synchronizer {
     this.running = true;
     this.offs.push(
       m.on('Runtime.bindingCalled', (p) => {
-        if (p.name !== this.binding) return;
-        let ev: SyncEvent;
-        try { ev = JSON.parse(p.payload); } catch { return; }
-        this.dispatch(ev);
+        if (!p || p.name !== this.binding || typeof p.payload !== 'string' || p.payload.length > MAX_PAYLOAD) return;
+        // Only the main frame's default (page) world may drive followers: drop sub-frames and isolated worlds.
+        if (typeof p.executionContextId !== 'number' || this.mainFrameId === undefined) return;
+        if (this.contexts.get(p.executionContextId) !== this.mainFrameId) return;
+        let ev: SyncEvent | null;
+        try { ev = parseSyncEvent(JSON.parse(p.payload)); } catch { return; }
+        if (ev) this.dispatch(ev);
       }),
+      m.on('Runtime.executionContextCreated', (p) => {
+        const c = p?.context;
+        if (c && typeof c.id === 'number' && c.auxData?.isDefault === true && typeof c.auxData.frameId === 'string') this.contexts.set(c.id, c.auxData.frameId);
+      }),
+      m.on('Runtime.executionContextDestroyed', (p) => { this.contexts.delete(p?.executionContextId); }),
+      m.on('Runtime.executionContextsCleared', () => { this.contexts.clear(); }),
       m.on('Page.frameNavigated', (p) => {
         const f = p.frame;
+        if (f && !f.parentId && typeof f.id === 'string') this.mainFrameId = f.id;
         if (!f || f.parentId || !f.url || f.url === 'about:blank' || f.url === this.lastNav) return;
         this.lastNav = f.url;
         this.dispatch({ t: 'navigate', url: f.url });
       }),
     );
     await m.send('Page.enable');
+    try { const t = await m.send('Page.getFrameTree'); const id = t?.frameTree?.frame?.id; if (typeof id === 'string') this.mainFrameId = id; } catch { /* fail closed: unknown main frame -> events dropped */ }
     await m.send('Runtime.enable');
     await m.send('Runtime.addBinding', { name: this.binding });
     const source = captureScript(this.binding);
@@ -143,8 +227,10 @@ export class Synchronizer {
   /** Resolves once all queued replays have finished. */
   idle(): Promise<void> { return this.queue; }
 
-  private dispatch(ev: SyncEvent) {
+  private dispatch(raw: SyncEvent) {
     if (!this.running || this.paused) return;
+    const ev = parseSyncEvent(raw);
+    if (!ev) return;
     this.o.onEvent?.(ev);
     this.queue = this.queue.then(() => this.replay(ev)).catch(() => undefined);
   }
@@ -169,6 +255,16 @@ export class Synchronizer {
     return vp;
   }
 
+  /** Resolve the master's target element in the follower and return the equivalent point inside it. */
+  private async resolveTarget(p: CdpTransport, sel: string, ox: number, oy: number): Promise<{ x: number; y: number } | null> {
+    try {
+      const expression = `(() => { try { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; e.scrollIntoView({ block: 'nearest', inline: 'nearest' }); const r = e.getBoundingClientRect(); if (!(r.width > 0 && r.height > 0)) return null; return { x: r.left + r.width * ${Number(ox)} / 100, y: r.top + r.height * ${Number(oy)} / 100 }; } catch (e) { return null; } })()`;
+      const r = await p.send('Runtime.evaluate', { expression, returnByValue: true });
+      const v = r?.result?.value;
+      return v && Number.isFinite(v.x) && Number.isFinite(v.y) ? { x: v.x, y: v.y } : null;
+    } catch { return null; }
+  }
+
   private async replayOn(f: SyncMember, ev: SyncEvent) {
     const p = f.page;
     switch (ev.t) {
@@ -178,7 +274,9 @@ export class Synchronizer {
         return;
       case 'click': {
         let { x, y } = ev;
-        if (ev.vw && ev.vh) {
+        const hit = ev.sel ? await this.resolveTarget(p, ev.sel, ev.ox ?? 50, ev.oy ?? 50) : null;
+        if (hit) { x = hit.x; y = hit.y; }
+        else if (ev.vw && ev.vh) {
           const vp = await this.followerViewport(f);
           if (vp) { x = Math.round((x / ev.vw) * vp.w); y = Math.round((y / ev.vh) * vp.h); }
         }

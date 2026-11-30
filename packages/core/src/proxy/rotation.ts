@@ -77,7 +77,7 @@ export function isPrivateAddress(ip: string): boolean {
   return false;
 }
 
-function privateName(h: string): boolean {
+export function privateName(h: string): boolean {
   return h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')
     || h.endsWith('.lan') || h.endsWith('.home.arpa') || !h.includes('.');
 }

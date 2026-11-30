@@ -3,6 +3,7 @@ import { mkdir, writeFile as fsWriteFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { waitForEvent, type CdpTransport } from './cdp.js';
 import { defaultSleep, typeHuman, type Rng, type Sleep } from './human.js';
+import { isSafeNavUrl } from './sync.js';
 
 type Common = { id?: string; /** Per-step timeout in ms (leaf steps). */ timeoutMs?: number; continueOnError?: boolean };
 export type WorkflowStep = Common & (
@@ -43,6 +44,10 @@ export interface WorkflowRunOptions {
   writeFile?: (path: string, data: Buffer) => Promise<void>;
   /** Hard cap on total executed steps (loop guard, default 10000). */
   maxSteps?: number;
+  /** Max screenshots per run (default 20). */
+  maxScreenshots?: number;
+  /** Max bytes of a single screenshot (default 10 MiB). */
+  maxScreenshotBytes?: number;
 }
 
 export class WorkflowError extends Error { constructor(msg: string) { super(msg); this.name = 'WorkflowError'; } }
@@ -79,10 +84,19 @@ export function validateWorkflow(w: unknown): Workflow {
 
 export function renderTemplate(s: string, vars: Record<string, unknown>): string {
   return s.replace(/\{\{\s*([A-Za-z_][\w.-]*)\s*\}\}/g, (_m, name: string) => {
-    if (!(name in vars)) throw new WorkflowError(`Undefined variable {{${name}}}`);
+    if (!Object.hasOwn(vars, name)) throw new WorkflowError(`Undefined variable {{${name}}}`);
     const v = vars[name];
     return typeof v === 'string' ? v : JSON.stringify(v);
   });
+}
+
+/** Max resolved loop count; nested loops may not multiply past this. */
+export const MAX_LOOP_COUNT = 1000;
+
+/** Only http(s) (and about:blank) may be navigated to: never file:, chrome:, view-source:, data:, javascript:, ... */
+export function assertSafeUrl(url: string): string {
+  if (!isSafeNavUrl(url)) throw new WorkflowError('URL not allowed: only http(s) and about:blank');
+  return url;
 }
 
 const yieldTurn = () => new Promise<void>((r) => setImmediate(r));
@@ -112,6 +126,8 @@ class Runner {
   logs: StepLog[] = [];
   vars: Record<string, unknown>;
   executed = 0;
+  screenshots = 0;
+  private loopFactor = 1;
   private sleep: Sleep;
   private now: () => number;
   constructor(readonly page: CdpTransport, readonly o: WorkflowRunOptions) {
@@ -126,6 +142,9 @@ class Runner {
     this.o.onLog?.(l);
   }
 
+  /** Count one unit of work toward maxSteps (steps AND loop iterations). */
+  private tick() { if (++this.executed > (this.o.maxSteps ?? 10000)) throw new WorkflowError('maxSteps exceeded'); }
+
   private t(s: string) { return renderTemplate(s, this.vars); }
 
   async runSteps(steps: WorkflowStep[], prefix: string): Promise<void> {
@@ -134,7 +153,9 @@ class Runner {
       const path = prefix ? `${prefix}.${i}` : String(i);
       const step = steps[i];
       const t0 = this.now();
-      if (++this.executed > (this.o.maxSteps ?? 10000)) throw new WorkflowError('maxSteps exceeded');
+      this.tick();
+      if (this.executed % 16 === 0) await yieldTurn();
+      if (this.o.signal?.aborted) throw new WorkflowAbortedError();
       try {
         const msg = await this.runStep(step, path);
         this.log(path, step.type, 'ok', t0, msg);
@@ -152,7 +173,18 @@ class Runner {
       const raw = typeof step.count === 'string' ? Number(this.t(step.count)) : step.count;
       if (!Number.isInteger(raw) || raw < 0) throw new WorkflowError(`loop count must be a non-negative integer, got ${String(step.count)}`);
       const iv = step.indexVar ?? 'i';
-      for (let n = 0; n < raw; n++) { this.vars[iv] = n; await this.runSteps(step.steps, path); }
+      if (raw > MAX_LOOP_COUNT || raw * this.loopFactor > MAX_LOOP_COUNT) throw new WorkflowError(`loop count too large (max ${MAX_LOOP_COUNT} including nested loops)`);
+      const outer = this.loopFactor;
+      this.loopFactor *= Math.max(raw, 1);
+      try {
+        for (let n = 0; n < raw; n++) {
+          if (this.o.signal?.aborted) throw new WorkflowAbortedError();
+          this.tick();
+          await yieldTurn();
+          this.vars[iv] = n;
+          await this.runSteps(step.steps, path);
+        }
+      } finally { this.loopFactor = outer; }
       return `${raw} iterations`;
     }
     if (step.type === 'if') {
@@ -178,7 +210,7 @@ class Runner {
     const page = this.page;
     switch (step.type) {
       case 'navigate': {
-        const url = this.t(step.url);
+        const url = assertSafeUrl(this.t(step.url));
         await page.send('Page.enable');
         const loaded = waitForEvent(page, 'Page.loadEventFired', { timeoutMs: this.o.loadTimeoutMs ?? 15000, signal }).catch(() => undefined);
         const r = await page.send('Page.navigate', { url });
@@ -230,8 +262,12 @@ class Runner {
       }
       case 'screenshot': {
         const path = this.t(step.path);
+        if (++this.screenshots > (this.o.maxScreenshots ?? 20)) throw new WorkflowError(`too many screenshots (max ${this.o.maxScreenshots ?? 20} per run)`);
         const r = await page.send('Page.captureScreenshot', { format: step.format ?? 'png' });
-        const data = Buffer.from(String(r?.data ?? ''), 'base64');
+        const b64 = String(r?.data ?? '');
+        const limit = this.o.maxScreenshotBytes ?? 10 * 1024 * 1024;
+        if (b64.length > Math.ceil(limit / 3) * 4) throw new WorkflowError('screenshot too large');
+        const data = Buffer.from(b64, 'base64');
         const write = this.o.writeFile ?? (async (p, d) => { await mkdir(dirname(p), { recursive: true }); await fsWriteFile(p, d); });
         await write(path, data);
         return path;

@@ -258,7 +258,12 @@ describe('Synchronizer', () => {
     const followers = await Promise.all(Array.from({ length: n }, (_, i) => client.attach('F' + i)));
     return { srv, client, master, followers };
   }
-  const bind = (srv: FakeCdp, payload: object) => srv.emit('Runtime.bindingCalled', { name: '__abxSync', payload: JSON.stringify(payload) }, 'S-M');
+  // The binding name is random per session and calls are only accepted from the main frame's default context.
+  const bind = (srv: FakeCdp, sync: Synchronizer, payload: object) => srv.emit('Runtime.bindingCalled', { name: sync.binding, executionContextId: 1, payload: JSON.stringify(payload) }, 'S-M');
+  const mainFrame = (srv: FakeCdp, url = 'about:blank') => {
+    srv.emit('Page.frameNavigated', { frame: { id: 'MAIN', url } }, 'S-M');
+    srv.emit('Runtime.executionContextCreated', { context: { id: 1, auxData: { isDefault: true, frameId: 'MAIN' } } }, 'S-M');
+  };
 
   it('installs capture on master only and mirrors input to every follower', async () => {
     const { srv, master, followers } = await rig();
@@ -268,17 +273,18 @@ describe('Synchronizer', () => {
       onError: (id, e) => errors.push(id + ':' + e.message),
     });
     await sync.start();
-    expect(srv.calls('Runtime.addBinding', 'S-M')[0].params).toEqual({ name: '__abxSync' });
+    expect(srv.calls('Runtime.addBinding', 'S-M')[0].params).toEqual({ name: sync.binding });
+    expect(sync.binding).not.toBe('__abxSync');
+    mainFrame(srv, 'https://site.test/a');
     expect(srv.calls('Page.addScriptToEvaluateOnNewDocument', 'S-M')).toHaveLength(1);
     expect(srv.calls('Runtime.addBinding', 'S-F0')).toHaveLength(0);
 
-    bind(srv, { t: 'click', x: 100, y: 50, button: 0 });
-    bind(srv, { t: 'text', text: 'h' });
-    bind(srv, { t: 'key', key: 'Enter', code: 'Enter' });
-    bind(srv, { t: 'scroll', x: 0, y: 300 });
-    srv.emit('Page.frameNavigated', { frame: { url: 'https://site.test/a' } }, 'S-M');
-    srv.emit('Page.frameNavigated', { frame: { url: 'https://site.test/iframe', parentId: 'p' } }, 'S-M');
-    srv.emit('Page.frameNavigated', { frame: { url: 'https://site.test/a' } }, 'S-M'); // duplicate
+    bind(srv, sync, { t: 'click', x: 100, y: 50, button: 0 });
+    bind(srv, sync, { t: 'text', text: 'h' });
+    bind(srv, sync, { t: 'key', key: 'Enter', code: 'Enter' });
+    bind(srv, sync, { t: 'scroll', x: 0, y: 300 });
+    srv.emit('Page.frameNavigated', { frame: { id: 'SUB', url: 'https://site.test/iframe', parentId: 'MAIN' } }, 'S-M');
+    srv.emit('Page.frameNavigated', { frame: { id: 'MAIN', url: 'https://site.test/a' } }, 'S-M'); // duplicate
     await tick();
     await sync.idle();
 
@@ -297,12 +303,12 @@ describe('Synchronizer', () => {
     expect(errors).toEqual([]);
 
     sync.pause();
-    bind(srv, { t: 'text', text: 'z' });
+    bind(srv, sync, { t: 'text', text: 'z' });
     await tick();
     expect(srv.calls('Input.insertText', 'S-F0')).toHaveLength(1);
     sync.resume();
     await sync.stop();
-    bind(srv, { t: 'text', text: 'q' });
+    bind(srv, sync, { t: 'text', text: 'q' });
     await tick();
     expect(srv.calls('Input.insertText', 'S-F0')).toHaveLength(1);
     expect(srv.calls('Runtime.removeBinding', 'S-M')).toHaveLength(1);
@@ -318,8 +324,9 @@ describe('Synchronizer', () => {
       onError: (id, e) => errors.push(`${id}:${e.message}`),
     });
     await sync.start();
-    bind(srv, { t: 'click', x: 1000, y: 400, vw: 1000, vh: 800 });
-    bind(srv, { t: 'text', text: 'a' });
+    mainFrame(srv);
+    bind(srv, sync, { t: 'click', x: 1000, y: 400, vw: 1000, vh: 800 });
+    bind(srv, sync, { t: 'text', text: 'a' });
     await tick();
     await sync.idle();
     expect(srv.calls('Input.dispatchMouseEvent', 'S-F0')[1].params).toMatchObject({ x: 500, y: 200 });

@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
+import { execFile } from 'node:child_process';
 import type { EngineAdapter, ProxyConfig } from '../engine/adapter.js';
 import { generateFingerprint, validateFingerprint, matchToIp } from '../fingerprint/index.js';
 import type { FullFingerprint, IpInfo } from '../fingerprint/index.js';
@@ -46,8 +47,26 @@ export class LauncherError extends Error {
   }
 }
 
-interface Entry { forwarder?: LocalForwarder; cdp?: CdpClient; emu?: EmulationHandle; child: ChildProcess; info?: RunningInfo; exited: boolean; exitWaiters: Array<() => void> }
+interface Entry {
+  forwarder?: LocalForwarder; cdp?: CdpClient; emu?: EmulationHandle; child: ChildProcess; info?: RunningInfo;
+  exited: boolean; exitWaiters: Array<() => void>;
+  /** doStart has begun executing (false while merely queued behind oneByOne). */
+  begun?: boolean;
+  /** stop() was called while this start was pending; doStart aborts at its next await. */
+  cancelled?: boolean;
+  /** Settles when the start attempt has fully finished (success or cleaned-up failure). */
+  done?: Promise<void>;
+}
 
+/**
+ * Pick a free loopback port. RESIDUAL RISK (TOCTOU): the port is released before the browser binds it, so a local process
+ * could grab it first. Mitigations in doStart: the port must not answer before spawn; our child must be alive when the
+ * endpoint answers; on Windows every LISTENING pid on the port must be our child or its descendant (netstat). Not fully
+ * closable without an adapter that supports `--remote-debugging-port=0` + DevToolsActivePort (Chrome writes that file only then).
+ * Likewise the LocalForwarder (127.0.0.1:random) accepts any local process: Chrome cannot be given proxy credentials via
+ * flags, so restricting the forwarder to the browser process is not feasible. Accepted limitation: any same-user local
+ * process that learns the port can use the upstream proxy.
+ */
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const s = createServer();
@@ -57,6 +76,36 @@ function freePort(): Promise<number> {
       s.close(() => resolve(port));
     });
   });
+}
+
+/** PIDs listening on 127.0.0.1/0.0.0.0/[::1]:port (Windows only; [] when unknown). */
+function listenerPids(port: number): Promise<number[]> {
+  if (process.platform !== 'win32') return Promise.resolve([]);
+  return new Promise((resolve) => {
+    execFile('netstat', ['-ano', '-p', 'TCP'], { windowsHide: true, timeout: 5000, maxBuffer: 8 * 1024 * 1024 }, (err, out) => {
+      if (err) return resolve([]);
+      const pids = new Set<number>();
+      for (const line of out.split(/\r?\n/)) {
+        const m = /^\s*TCP\s+(\S+):(\d+)\s+\S+\s+LISTENING\s+(\d+)/i.exec(line);
+        if (m && Number(m[2]) === port && ['127.0.0.1', '0.0.0.0', '[::1]', '[::]'].includes(m[1]!)) pids.add(Number(m[3]));
+      }
+      resolve([...pids]);
+    });
+  });
+}
+
+/** True if `pid` has `ancestor` in its parent chain (Windows; queried via PowerShell, only on the rare mismatch path). */
+async function isDescendant(pid: number, ancestor: number): Promise<boolean> {
+  let cur = pid;
+  for (let i = 0; i < 6 && cur > 4; i++) {
+    const parent = await new Promise<number>((resolve) => {
+      execFile('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${cur}').ParentProcessId`],
+        { windowsHide: true, timeout: 8000 }, (err, out) => resolve(err ? 0 : Number(out.trim()) || 0));
+    });
+    if (parent === ancestor) return true;
+    cur = parent;
+  }
+  return false;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -73,19 +122,51 @@ export class Launcher {
     if (this.entries.has(profileId)) return Promise.reject(new LauncherError('already_running', 'Profile already running'));
     // Reserve synchronously so concurrent starts are rejected even when queued.
     const reservation: Entry = { child: undefined as unknown as ChildProcess, exited: false, exitWaiters: [] };
+    let settle!: () => void;
+    reservation.done = new Promise<void>((r) => { settle = r; });
     this.entries.set(profileId, reservation);
-    const run = () => this.doStart(profileId, o, reservation).catch((e) => {
-      if (this.entries.get(profileId) === reservation) this.entries.delete(profileId);
-      void this.opts.vault?.afterStop(profileId).catch(() => undefined); // no-op unless the vault had opened it
-      throw e;
-    });
+    const run = async () => {
+      try {
+        // Cancelled while still queued: stop() already released the reservation; touch nothing (a newer start may own the profile).
+        if (reservation.cancelled) throw new LauncherError('start_failed', 'Start cancelled');
+        return await this.doStart(profileId, o, reservation);
+      } finally {
+        if (this.entries.get(profileId) === reservation && !reservation.info) this.entries.delete(profileId);
+        settle();
+      }
+    };
     if (!this.opts.oneByOne) return run();
     const p = this.chain.then(run, run);
     this.chain = p.catch(() => undefined);
     return p;
   }
 
+  private checkCancelled(entry: Entry): void {
+    if (entry.cancelled) throw new LauncherError('start_failed', 'Start cancelled');
+  }
+
+  /** Runs doStartInner; on ANY failure (throw, cancel) tears down forwarder, child, CDP and seals the vault. */
   private async doStart(profileId: string, o: { headless?: boolean; password?: string }, entry: Entry): Promise<RunningInfo> {
+    entry.begun = true;
+    let ok = false;
+    try {
+      const info = await this.doStartInner(profileId, o, entry);
+      ok = true;
+      return info;
+    } finally {
+      if (!ok) {
+        entry.emu?.dispose();
+        await entry.cdp?.close().catch(() => undefined);
+        await this.kill(entry).catch(() => undefined);
+        await entry.forwarder?.stop().catch(() => undefined);
+        if (this.entries.get(profileId) === entry) this.entries.delete(profileId);
+        // afterStop is a no-op unless the vault had opened this profile.
+        await this.opts.vault?.afterStop(profileId).catch(() => undefined);
+      }
+    }
+  }
+
+  private async doStartInner(profileId: string, o: { headless?: boolean; password?: string }, entry: Entry): Promise<RunningInfo> {
     const profile = this.opts.store.get(profileId);
     if (!profile) throw new LauncherError('not_found', 'No such profile');
     if (profile.deletedAt) throw new LauncherError('trashed', 'Profile is in trash');
@@ -94,8 +175,13 @@ export class Launcher {
       throw new LauncherError('locked', 'Profile is password protected: wrong or missing password');
     }
     const binary = await this.opts.adapter.locate();
+    this.checkCancelled(entry);
     if (!binary) throw new LauncherError('no_engine', 'Browser engine is not installed');
     const port = await freePort();
+    this.checkCancelled(entry);
+    // The port must be silent before we spawn: anything already answering on it is not our browser.
+    if (await this.probe(port)) throw new LauncherError('start_failed', 'Debugging port was taken by another process');
+    this.checkCancelled(entry);
 
     // Fingerprint: expand the stored {seed, os} into a full coherent fingerprint, apply explicit
     // overrides, validate, and (if an IP lookup is configured) match tz/lang/geo/WebRTC to the exit IP.
@@ -110,22 +196,25 @@ export class Launcher {
     if (proxy) {
       if (this.opts.ipLookup) {
         const info = await this.opts.ipLookup(proxy).catch(() => undefined);
+        this.checkCancelled(entry);
         if (info) fp = matchToIp(info, fp);
       }
       const fwd = new LocalForwarder(proxy);
+      entry.forwarder = fwd; // registered first so doStart's cleanup stops it even if anything below throws
       const { port: fport } = await fwd.start();
-      entry.forwarder = fwd;
+      this.checkCancelled(entry);
       proxy = { type: 'http', host: '127.0.0.1', port: fport };
     }
 
     let extensionDirs: string[] | undefined;
     if (profile.extensions?.length && this.opts.extensions) {
       try { extensionDirs = this.opts.extensions.resolveForLaunch(profile.extensions); }
-      catch (e) { await entry.forwarder?.stop(); throw new LauncherError('start_failed', (e as Error).message); }
+      catch (e) { throw new LauncherError('start_failed', (e as Error).message); }
     }
 
     // Vault: decrypt the sealed data dir (if enabled for this profile) BEFORE anything writes into it.
     const userDataDir = this.opts.vault ? await this.opts.vault.beforeStart(profileId) : this.opts.store.userDataDir(profileId);
+    this.checkCancelled(entry);
 
     // Bookmarks: written into Default/Bookmarks before the browser starts (never fatal).
     try { applyBookmarks(userDataDir, profile.bookmarks); }
@@ -165,46 +254,69 @@ export class Launcher {
     const deadline = Date.now() + (this.opts.startTimeoutMs ?? 30000);
     let ws: string | undefined;
     while (Date.now() < deadline) {
-      if (spawnErr || entry.exited) break;
-      ws = await this.probe(port);
-      if (ws) break;
+      if (spawnErr || entry.exited || entry.cancelled) break;
+      const r = await this.probeFull(port);
+      // Only trust an answer while OUR child is still alive (a squatter would answer after our child died on EADDRINUSE).
+      if (r && !spawnErr && !entry.exited && !entry.cancelled) { ws = r.ws; break; }
       await sleep(100);
     }
+    this.checkCancelled(entry);
     if (!ws) {
-      await this.kill(entry);
-      await entry.forwarder?.stop();
-      this.entries.delete(profileId);
-      void this.opts.vault?.afterStop(profileId).catch(() => undefined);
       this.opts.audit?.record('launch.fail', { profileId, error: spawnErr?.message ?? 'no debugging endpoint' });
       throw new LauncherError('start_failed', spawnErr ? `Failed to spawn engine: ${spawnErr.message}` : 'Engine did not expose a debugging endpoint');
+    }
+    if (!(await this.endpointOwned(port, ws, entry))) {
+      this.checkCancelled(entry);
+      this.opts.audit?.record('launch.fail', { profileId, error: 'debugging endpoint ownership check failed' });
+      throw new LauncherError('start_failed', 'Debugging endpoint does not belong to the launched browser');
     }
     if (deferStart) {
       try {
         const c = await CdpClient.connect(ws, { timeoutMs: 15000 });
         entry.cdp = c; // kept open for the browser's lifetime when emulating: overrides vanish with the session
+        this.checkCancelled(entry);
         if (emulate) {
           const h = await applyEmulation(c, fp);
           entry.emu = h;
           if (h.failures.length) throw new Error('emulation failed: ' + h.failures.slice(0, 5).join('; '));
         }
+        this.checkCancelled(entry);
         if (cdpExt) for (const path of extensionDirs!) await c.send('Extensions.loadUnpacked', { path });
         await this.openStartPages(c, profile.startPages);
+        this.checkCancelled(entry);
         if (!emulate) { await c.close(); entry.cdp = undefined; }
       } catch (e) {
-        entry.emu?.dispose();
-        await entry.cdp?.close().catch(() => undefined);
-        await this.kill(entry);
-        await entry.forwarder?.stop();
-        this.entries.delete(profileId);
-        void this.opts.vault?.afterStop(profileId).catch(() => undefined);
-        const what = cdpExt && !emulate ? 'Could not load extensions: ' : 'Could not prepare browser: ';
+        if (entry.cancelled) throw new LauncherError('start_failed', 'Start cancelled');
         this.opts.audit?.record('launch.fail', { profileId, error: (cdpExt && !emulate ? 'extension load failed: ' : 'cdp setup failed: ') + (e as Error).message });
+        const what = cdpExt && !emulate ? 'Could not load extensions: ' : 'Could not prepare browser: ';
         throw new LauncherError('start_failed', what + (e as Error).message);
       }
     }
     this.opts.audit?.record('launch.start', { profileId, pid: child.pid, port, headless: !!o.headless, extensions: extensionDirs?.length ?? 0 });
     entry.info = { profileId, pid: child.pid!, port, wsEndpoint: ws, startedAt: Date.now() };
     return entry.info;
+  }
+
+  /**
+   * Endpoint ownership: the ws url must be on our loopback port and, on Windows, every process LISTENING on that port must be
+   * our child (or a descendant of it). Chrome does not write DevToolsActivePort when given an explicit port, so the listener
+   * PID (netstat) is the only available proof. Elsewhere, or if netstat is unavailable/unparseable, only the ws/port/child-alive
+   * checks apply (documented residual risk).
+   */
+  private async endpointOwned(port: number, ws: string, entry: Entry): Promise<boolean> {
+    let u: URL;
+    try { u = new URL(ws); } catch { return false; }
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname) || Number(u.port) !== port) return false;
+    if (entry.exited || entry.cancelled) return false;
+    const owners = await listenerPids(port);
+    if (!owners.length) return true; // unknown platform / parse failure
+    const mine = entry.child.pid;
+    if (mine === undefined) return false;
+    for (const pid of owners) {
+      if (pid === mine) continue;
+      if (!(await isDescendant(pid, mine))) return false;
+    }
+    return true;
   }
 
   /** Open the profile's start pages (replacing the initial about:blank) so content scripts / emulation apply to them. */
@@ -216,12 +328,14 @@ export class Launcher {
     for (const t of blanks) await c.send('Target.closeTarget', { targetId: t.targetId }).catch(() => undefined);
   }
 
-  private async probe(port: number): Promise<string | undefined> {
+  private async probe(port: number): Promise<string | undefined> { return (await this.probeFull(port))?.ws; }
+
+  private async probeFull(port: number): Promise<{ ws: string; browser: string } | undefined> {
     try {
       const r = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1000) });
       if (!r.ok) return undefined;
-      const j = (await r.json()) as { webSocketDebuggerUrl?: string };
-      return typeof j.webSocketDebuggerUrl === 'string' ? j.webSocketDebuggerUrl : undefined;
+      const j = (await r.json()) as { webSocketDebuggerUrl?: string; Browser?: string };
+      return typeof j.webSocketDebuggerUrl === 'string' ? { ws: j.webSocketDebuggerUrl, browser: typeof j.Browser === 'string' ? j.Browser : '' } : undefined;
     } catch { return undefined; }
   }
 
@@ -243,15 +357,40 @@ export class Launcher {
       k.once('error', () => resolve());
       k.once('exit', () => resolve());
     });
+    // 1) Ask the browser to close itself over CDP: this flushes the cookie DB / localStorage / sessions to disk.
+    //    (A bare taskkill without /F does not make headless Chrome flush; the cookies set in the last seconds were lost.)
+    const ws = entry.info?.wsEndpoint;
+    if (ws) {
+      try {
+        const c = await CdpClient.connect(ws, { connectTimeoutMs: 2000, timeoutMs: 3000 });
+        await c.send('Browser.close').catch(() => undefined);
+        await c.close().catch(() => undefined);
+      } catch { /* browser already gone or CDP unreachable: fall through to the process kill */ }
+      if (await waitExit(this.opts.gracefulMs ?? 5000)) return;
+    }
+    // 2) Process-tree kill (graceful first, then forced).
     if (win) await taskkill(false); else { try { child.kill('SIGTERM'); } catch { /* gone */ } }
     if (await waitExit(this.opts.gracefulMs ?? 5000)) return;
     if (win) await taskkill(true); else { try { child.kill('SIGKILL'); } catch { /* gone */ } }
     if (!(await waitExit(3000))) { try { child.kill('SIGKILL'); } catch { /* gone */ } await waitExit(2000); }
   }
 
+  /**
+   * Stop a running profile, or cancel one that is still starting (queued, reserved or waiting for its CDP endpoint).
+   * Resolves true if something was running or starting. For a started-but-unready browser it resolves only after the
+   * start attempt has been fully cleaned up (child killed, forwarder stopped, vault sealed).
+   */
   async stop(profileId: string): Promise<boolean> {
     const e = this.entries.get(profileId);
-    if (!e || !e.child) return false;
+    if (!e) return false;
+    if (!e.info) {
+      e.cancelled = true;
+      if (!e.begun) { this.entries.delete(profileId); this.opts.audit?.record('launch.stop', { profileId, cancelled: true }); return true; }
+      if (e.child) await this.kill(e);
+      await e.done;
+      this.opts.audit?.record('launch.stop', { profileId, cancelled: true });
+      return true;
+    }
     await this.kill(e);
     this.entries.delete(profileId);
     this.opts.audit?.record('launch.stop', { profileId });
@@ -285,10 +424,15 @@ export class Launcher {
     } catch { /* store closed or dir busy; purgeStaleQuick() will catch it */ }
   }
 
-  status(profileId: string): { running: boolean } & Partial<RunningInfo> {
-    const info = this.entries.get(profileId)?.info;
-    return info ? { running: true, ...info } : { running: false };
+  /** `starting: true` while a start is queued/reserved/waiting for the endpoint (running is false until it is ready). */
+  status(profileId: string): { running: boolean; starting?: boolean } & Partial<RunningInfo> {
+    const e = this.entries.get(profileId);
+    if (!e) return { running: false };
+    return e.info ? { running: true, ...e.info } : { running: false, starting: true };
   }
+
+  /** True if the profile is running OR starting. Use this (not status().running) to guard delete/trash/purge/vault operations. */
+  busy(profileId: string): boolean { return this.entries.has(profileId); }
 
   list(): RunningInfo[] {
     return [...this.entries.values()].flatMap((e) => (e.info ? [e.info] : []));

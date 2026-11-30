@@ -65,7 +65,7 @@ export function createVaultRoutes(d: VaultRouteDeps) {
     return b as O;
   };
   const assertStopped = (ids: string[]) => {
-    for (const id of ids) if (launcher.status(id).running) throw new HttpError(409, 'Profiles must be stopped');
+    for (const id of ids) if (launcher.busy(id)) throw new HttpError(409, 'Profiles must be stopped');
   };
   const nameSet = () => new Set([...store.list(), ...store.list({ trash: true })].map((p) => p.name.trim().toLowerCase()));
 

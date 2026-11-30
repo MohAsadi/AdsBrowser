@@ -8,12 +8,15 @@
  *   ABX_ENGINE_PATH  path to a patched-Chromium binary you have vetted yourself
  *   ABX_ENGINE       fingerprint-chromium | stock (default: stock when no ABX_ENGINE_PATH)
  *   ABX_GEO_MATCH=1  opt in to exit-IP lookup (third-party call) for tz/lang/geo matching
- *   ABX_API_KEY      API key (default: random, printed once)
+ *   ABX_API_KEY      API key, at least 32 characters (default: random 64 hex chars, printed ONCE to stderr)
  *   ABX_API_PORT / ABX_UI_PORT  (defaults 50400 / 50401)
  *   ABX_ONE_BY_ONE=1     start profiles one at a time (queue); default for the runtime setting "oneByOne"
  *   ABX_TRASH_RETENTION_DAYS  default for the "trashRetentionDays" setting (default 30; 0 = never auto-delete)
  *   ABX_ALLOW_PRIVATE_CHANGE_IP=1  let change-IP URLs target private/loopback/LAN addresses (e.g. a provider panel on
  *                        your LAN). Off by default (SSRF protection); can only be enabled here, never via API/CLI/MCP/UI.
+ *   ABX_ALLOW_PRIVATE_PROXY_CHECK=1  let /v1/proxies/check and assign(onlyWorking) test proxies on private/LAN/loopback
+ *                        addresses. Off by default (SSRF / internal port scan protection); operator-only.
+ *   ABX_RESET_STATE=1    start with empty api-state when it cannot be decrypted/read (default: refuse to start).
  */
 import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -34,7 +37,9 @@ async function main() {
   if (!password) { console.error('Set ABX_PASSWORD (master password for the encrypted store).'); process.exit(2); }
   const dataDir = resolve(process.env.ABX_DATA_DIR ?? './abx-data');
   const enginePath = process.env.ABX_ENGINE_PATH ?? '';
-  const apiKey = process.env.ABX_API_KEY ?? randomBytes(24).toString('hex');
+  const envKey = process.env.ABX_API_KEY;
+  if (envKey !== undefined && envKey.length < 32) { console.error('ABX_API_KEY must be at least 32 characters (e.g. `openssl rand -hex 32`). Unset it to get a random 64-character key.'); process.exit(2); }
+  const apiKey = envKey ?? randomBytes(32).toString('hex');
   const apiPort = Number(process.env.ABX_API_PORT ?? 50400);
   const uiPort = Number(process.env.ABX_UI_PORT ?? 50401);
 
@@ -42,6 +47,7 @@ async function main() {
   const statuses = new StatusStore(dataDir);
   const extensions = new ExtensionManager(dataDir, audit);
   const store = await ProfileStore.open(dataDir, password, { audit, statuses });
+  audit.setKey(store.deriveSubKey("audit")); // keyed (HMAC) audit chain from here on
   // ABX_ENGINE=fingerprint-chromium (needs ABX_ENGINE_PATH) | stock (installed Chrome/Edge, or ABX_ENGINE_PATH).
   // Default: fingerprint-chromium if ABX_ENGINE_PATH is set, otherwise stock.
   const engineName = process.env.ABX_ENGINE ?? (enginePath ? 'fingerprint-chromium' : 'stock');
@@ -73,14 +79,17 @@ async function main() {
     launcher, store, vault, apiKey, port: apiPort, statuses, extensions, audit, state: { dir: dataDir, password },
     settingsDefaults: { oneByOne: process.env.ABX_ONE_BY_ONE === '1', ...(days !== undefined && /^\d+$/.test(days) ? { trashRetentionDays: Number(days) } : {}) },
     changeIp: { allowPrivate: process.env.ABX_ALLOW_PRIVATE_CHANGE_IP === '1' },
+    allowPrivateProxyCheck: process.env.ABX_ALLOW_PRIVATE_PROXY_CHECK === '1',
     trashSweep: {},
   });
   await api.listen();
   const ui = createUiServer({ apiUrl: `http://127.0.0.1:${apiPort}`, apiKey, port: uiPort });
   const uiUrl = (await ui.listen()).url;
 
-  console.log(`[abx] API  http://127.0.0.1:${apiPort}  (key: ${process.env.ABX_API_KEY ? '<from ABX_API_KEY>' : apiKey})`);
-  console.log(`[abx] UI   ${uiUrl}`);
+  console.log(`[abx] API  http://127.0.0.1:${apiPort}`);
+  // Secrets go to stderr only (stdout is commonly captured into logs). The UI URL embeds a session token.
+  if (!envKey) console.error(`[abx] API key (SECRET, shown once, do not share or log): ${apiKey}`);
+  console.error(`[abx] UI   ${uiUrl}  (SECRET: contains an access token)`);
   const st = api.settings();
   console.log(`[abx] settings: oneByOne=${st.oneByOne} trashRetentionDays=${st.trashRetentionDays}${process.env.ABX_ALLOW_PRIVATE_CHANGE_IP === '1' ? ' (private change-IP targets ALLOWED)' : ''}`);
 

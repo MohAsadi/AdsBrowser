@@ -36,7 +36,13 @@ export interface StoredRotation {
   createdAt: number;
 }
 
-export interface ApiStateOptions { dir?: string; password?: string }
+export interface ApiStateOptions {
+  dir?: string; password?: string;
+  /** Start with empty state when the existing file cannot be read (default: env ABX_RESET_STATE=1). The old file is kept as *.corrupt-<ts>. */
+  reset?: boolean;
+}
+
+export class StateFileError extends Error { constructor(m: string) { super(m); this.name = 'StateFileError'; } }
 
 const MAGIC = Buffer.from('ABXS');
 const HISTORY_MAX = 10_000, HISTORY_KEEP = 5_000;
@@ -68,7 +74,10 @@ export class ApiState {
     if (existsSync(this.file)) {
       try { this.load(readFileSync(this.file), opts.password); return; }
       catch {
-        // Keep the unreadable file for inspection instead of silently overwriting it.
+        // Never silently drop rotations (secret URLs) and schedules: refuse to start unless explicitly told to reset.
+        if (!(opts.reset ?? process.env.ABX_RESET_STATE === '1')) {
+          throw new StateFileError(`Cannot read ${this.file} (wrong ABX_PASSWORD or corrupt file). It was left untouched. Fix the password / restore a backup, or set ABX_RESET_STATE=1 to start with empty templates, history, schedules and rotations (the old file is kept as .corrupt-<time>).`);
+        }
         try { renameSync(this.file, `${this.file}.corrupt-${Date.now()}`); } catch { /* ignore */ }
       }
     }

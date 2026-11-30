@@ -95,7 +95,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 function makeApi(extra: object = {}) {
   return createApiServer({
     launcher, store, apiKey: KEY, port: 0, rateLimitPerMin: 100000, statuses, extensions, audit,
-    state: { dir, password: 'pw' },
+    state: { dir, password: 'pw' }, allowPrivateProxyCheck: true,
     connectCdp: (ws) => CdpClient.connect(cdp.url, { timeoutMs: 3000 }) as any,
     proxyCheck: {
       fetchIpInfo: async (p) => {

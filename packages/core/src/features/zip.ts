@@ -26,6 +26,8 @@ export function crc32(buf: Buffer): number {
  */
 export function safeEntryPath(name: string): string {
   if (!name || name.includes('\0')) throw new ZipError(`Unsafe zip entry name`);
+  // ':' anywhere is refused: NTFS alternate data streams ("file:stream") and drive letters.
+  if (name.includes(':')) throw new ZipError('Unsafe zip entry (colon / alternate data stream)');
   const n = name.replace(/\\/g, '/');
   if (n.startsWith('/') || /^[a-zA-Z]:/.test(n) || isAbsolute(name)) throw new ZipError(`Unsafe zip entry (absolute path): ${name}`);
   const parts = n.split('/').filter((p) => p !== '' && p !== '.');

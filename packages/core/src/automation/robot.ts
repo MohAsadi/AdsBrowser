@@ -1,5 +1,6 @@
 /** Cookie Robot: warm a profile by visiting a shuffled subset of sites like a person would. */
 import { waitForEvent, type CdpTransport } from './cdp.js';
+import { isSafeNavUrl } from './sync.js';
 import { defaultSleep, randBetween, shuffled, type Rng, type Sleep } from './human.js';
 
 export type FractionMode = 'all' | 'half' | 'third' | 'random' | number;
@@ -87,6 +88,7 @@ export async function runCookieRobot(cdp: CdpTransport, opts: RobotOptions): Pro
       const blockedBefore = blocked;
       try {
         const url = /^[a-z]+:\/\//i.test(site) ? site : 'https://' + site;
+        if (!/^https?:\/\//i.test(url) || !isSafeNavUrl(url)) throw new Error('URL not allowed: only http(s)');
         const loaded = waitForEvent(cdp, 'Page.loadEventFired', { timeoutMs: opts.loadTimeoutMs ?? 15000, signal: opts.signal }).catch((e) => {
           if (opts.signal?.aborted) throw e; // load timeouts are tolerated
         });

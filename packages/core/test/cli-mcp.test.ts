@@ -315,12 +315,14 @@ describe('CLI: settings, rotations, change-ip, localstorage', () => {
 describe('MCP: settings, rotation and localStorage tools', () => {
   const rpc = (s: ReturnType<typeof createMcpServer>, name: string, args: any = {}) =>
     s.handle({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) as Promise<any>;
-  const lvl = (a: 'read' | 'readwrite' | 'full') => createMcpServer({ client: client(), access: a });
+  const lvl = (a: 'read' | 'readwrite' | 'full', allowSecrets = false) => createMcpServer({ client: client(), access: a, allowSecrets });
   const last = () => calls[calls.length - 1]!;
-  it('levels: get_settings/list_rotations read; export_local_storage readwrite; the rest full', () => {
+  it('levels: get_settings/list_rotations read; export_local_storage full + allowSecrets; the rest full', () => {
     for (const t of ['get_settings', 'list_rotations']) for (const a of ['read', 'readwrite', 'full'] as const) expect(lvl(a).toolNames()).toContain(t);
     expect(lvl('read').toolNames()).not.toContain('export_local_storage');
-    expect(lvl('readwrite').toolNames()).toContain('export_local_storage');
+    expect(lvl('readwrite', true).toolNames()).not.toContain('export_local_storage');
+    expect(lvl('full').toolNames()).not.toContain('export_local_storage');
+    expect(lvl('full', true).toolNames()).toContain('export_local_storage');
     for (const t of ['set_settings', 'add_rotation', 'remove_rotation', 'change_ip', 'import_local_storage']) {
       expect(lvl('full').toolNames()).toContain(t);
       expect(lvl('readwrite').toolNames()).not.toContain(t);
@@ -329,7 +331,7 @@ describe('MCP: settings, rotation and localStorage tools', () => {
   });
   it('lower levels cannot call them and nothing reaches the API', async () => {
     const before = calls.length;
-    for (const [a, list] of [['read', ['set_settings', 'add_rotation', 'remove_rotation', 'change_ip', 'import_local_storage', 'export_local_storage']], ['readwrite', ['set_settings', 'add_rotation', 'remove_rotation', 'change_ip', 'import_local_storage']]] as const) {
+    for (const [a, list] of [['read', ['set_settings', 'add_rotation', 'remove_rotation', 'change_ip', 'import_local_storage', 'export_local_storage']], ['readwrite', ['set_settings', 'add_rotation', 'remove_rotation', 'change_ip', 'import_local_storage', 'export_local_storage']]] as const) {
       for (const t of list) expect((await rpc(lvl(a), t, { id: 'p1', changeIpUrl: 'https://x.test', oneByOne: true, origins: ['https://a.test'], entries: [] })).error, `${a}:${t}`).toBeDefined();
     }
     expect(calls.length).toBe(before);
@@ -358,15 +360,15 @@ describe('MCP: settings, rotation and localStorage tools', () => {
     expect(JSON.parse(ci.result.content[0].text).echo.body).toEqual({ rotationId: 'r1' }); // no ad-hoc URL can be passed through
   });
   it('local storage tools: export is untrusted data, import validates input shape', async () => {
-    const tools = (await (lvl('full').handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) as Promise<any>)).result.tools;
+    const tools = (await (lvl('full', true).handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) as Promise<any>)).result.tools;
     expect(tools.find((t: any) => t.name === 'export_local_storage').description).toMatch(/untrusted/);
     expect(tools.find((t: any) => t.name === 'add_rotation').description).toMatch(/private/);
-    const ex = await rpc(lvl('readwrite'), 'export_local_storage', { id: 'p1', origins: ['https://a.test', 'https://b.test'] });
+    const ex = await rpc(lvl('full', true), 'export_local_storage', { id: 'p1', origins: ['https://a.test', 'https://b.test'] });
     expect(ex.result.isError).toBeUndefined();
     expect(last()).toBe('GET /v1/profiles/p1/localstorage?origins=https%3A%2F%2Fa.test%2Chttps%3A%2F%2Fb.test');
     expect(ex.result.content[0].text).not.toContain('raw-ls-value'); // redact() masks password-named keys in tool output
-    expect((await rpc(lvl('readwrite'), 'export_local_storage', { id: 'p1' })).result.isError).toBe(true);
-    expect((await rpc(lvl('readwrite'), 'export_local_storage', { id: 'p1', origins: [] })).result.isError).toBe(true);
+    expect((await rpc(lvl('full', true), 'export_local_storage', { id: 'p1' })).result.isError).toBe(true);
+    expect((await rpc(lvl('full', true), 'export_local_storage', { id: 'p1', origins: [] })).result.isError).toBe(true);
     const imp = await rpc(lvl('full'), 'import_local_storage', { id: 'p1', entries: [{ origin: 'https://a.test', items: { k: 'v' } }], evil: 1 });
     expect(JSON.parse(imp.result.content[0].text).echo.body).toEqual({ entries: [{ origin: 'https://a.test', items: { k: 'v' } }] });
     expect((await rpc(lvl('full'), 'import_local_storage', { id: 'p1', entries: 'x' })).result.isError).toBe(true);
@@ -377,10 +379,11 @@ describe('MCP: settings, rotation and localStorage tools', () => {
 describe('MCP: feature tools and access levels', () => {
   const rpc = (s: ReturnType<typeof createMcpServer>, name: string, args: any = {}) =>
     s.handle({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) as Promise<any>;
-  const names = (a: 'read' | 'readwrite' | 'full') => createMcpServer({ client: client(), access: a }).toolNames();
+  const names = (a: 'read' | 'readwrite' | 'full') => createMcpServer({ client: client(), access: a, allowSecrets: true }).toolNames();
   const FULL_ONLY = ['assign_proxies', 'import_cookies', 'export_bundle', 'import_bundle', 'run_robot', 'run_workflow', 'abort_run', 'sync_start', 'sync_stop', 'layout_tile',
-    'list_schedules', 'add_schedule', 'remove_schedule', 'install_extension', 'remove_extension', 'set_profile_extensions', 'rename_status', 'remove_status'];
-  const RW_ONLY = ['parse_proxies', 'check_proxies', 'import_profiles', 'export_cookies', 'create_template', 'delete_template', 'create_from_template', 'create_quick_profile', 'save_quick_profile', 'add_status'];
+    'list_schedules', 'add_schedule', 'remove_schedule', 'install_extension', 'remove_extension', 'set_profile_extensions', 'rename_status', 'remove_status',
+    'check_proxies', 'export_cookies', 'export_local_storage'];
+  const RW_ONLY = ['parse_proxies', 'import_profiles', 'create_template', 'delete_template', 'create_from_template', 'create_quick_profile', 'save_quick_profile', 'add_status'];
 
   it('places tools at the right level', () => {
     const rw = names('readwrite'), read = names('read'), full = names('full');
@@ -389,7 +392,7 @@ describe('MCP: feature tools and access levels', () => {
     expect(read).toEqual(expect.arrayContaining(['list_history', 'list_templates']));
   });
   it('sensitive tools are described as returning untrusted data; nothing accepts profile passwords', async () => {
-    const tools = (await (createMcpServer({ client: client(), access: 'full' }).handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) as Promise<any>)).result.tools;
+    const tools = (await (createMcpServer({ client: client(), access: 'full', allowSecrets: true }).handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) as Promise<any>)).result.tools;
     for (const n of ['export_cookies', 'run_robot', 'run_workflow', 'list_history', 'check_proxies', 'get_audit_log', 'install_extension']) {
       expect(tools.find((t: any) => t.name === n).description, n).toMatch(/untrusted/);
     }
@@ -405,7 +408,7 @@ describe('MCP: feature tools and access levels', () => {
     expect(calls.length).toBe(before);
   });
   it('forwards only whitelisted fields and redacts passwords in results', async () => {
-    const s = createMcpServer({ client: client(), access: 'full' });
+    const s = createMcpServer({ client: client(), access: 'full', allowSecrets: true });
     const r = await rpc(s, 'run_robot', { id: 'p1', sites: ['a.com'], evil: 1, timeoutMs: 1000 });
     const out = JSON.parse(r.result.content[0].text);
     expect(out.echo.body).toEqual({ sites: ['a.com'], timeoutMs: 1000 });

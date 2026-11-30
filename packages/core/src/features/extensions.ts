@@ -37,6 +37,19 @@ export class ExtensionError extends Error {
 
 const MAX_TREE_BYTES = 200 * 1024 * 1024;
 const MAX_FILES = 5000;
+/** installFromZip refuses archives larger than this (the whole file is read into memory). */
+export const MAX_ZIP_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Refuse anything but plain files/dirs: symlinks, NTFS junctions (reported as symlinks by lstat), sockets/devices,
+ * and names containing ':' (NTFS alternate-data-stream syntax). Residual: pre-existing ADS on a plain file in a source
+ * directory is not enumerable through readdir; zip installs reject ':' names so they cannot create ADS.
+ */
+function assertPlain(f: string, name: string, st: import('node:fs').Stats, dir: string): void {
+  if (st.isSymbolicLink()) throw new ExtensionError('unsafe', `Symlink not allowed in extension: ${relative(dir, f)}`);
+  if (name.includes(':')) throw new ExtensionError('unsafe', `Unsafe file name (alternate data stream?): ${relative(dir, f)}`);
+  if (!st.isFile() && !st.isDirectory()) throw new ExtensionError('unsafe', `Special file not allowed in extension: ${relative(dir, f)}`);
+}
 
 export const WALLET_WARNING =
   'Extensions that touch crypto wallets or seed phrases are a theft risk: a malicious or compromised extension can drain funds. Only install extensions you have audited, and never keep wallet extensions in profiles used for untrusted browsing.';
@@ -110,7 +123,7 @@ export function hashTree(dir: string): string {
     for (const name of readdirSync(d).sort()) {
       const f = join(d, name);
       const st = lstatSync(f);
-      if (st.isSymbolicLink()) throw new ExtensionError('unsafe', `Symlink not allowed in extension: ${relative(dir, f)}`);
+      assertPlain(f, name, st, dir);
       if (st.isDirectory()) walk(f);
       else if (st.isFile()) { files.push(f); bytes += st.size; if (files.length > MAX_FILES || bytes > MAX_TREE_BYTES) throw new ExtensionError('unsafe', 'Extension is too large'); }
     }
@@ -131,7 +144,7 @@ function copyTree(src: string, dst: string) {
     mkdirSync(d, { recursive: true });
     for (const name of readdirSync(s)) {
       const sf = join(s, name), st = lstatSync(sf);
-      if (st.isSymbolicLink()) throw new ExtensionError('unsafe', `Symlink not allowed in extension: ${name}`);
+      assertPlain(sf, name, st, src);
       if (st.isDirectory()) walk(sf, join(d, name));
       else if (st.isFile()) {
         if (++n > MAX_FILES || (bytes += st.size) > MAX_TREE_BYTES) throw new ExtensionError('unsafe', 'Extension is too large');
@@ -159,6 +172,7 @@ export class ExtensionManager {
   installFromZip(zipPath: string): InstallResult {
     if (!/\.zip$/i.test(zipPath)) throw new ExtensionError('invalid_source', 'Only local .zip files are accepted');
     if (!existsSync(zipPath) || !lstatSync(zipPath).isFile()) throw new ExtensionError('invalid_source', 'Zip file not found');
+    if (lstatSync(zipPath).size > MAX_ZIP_BYTES) throw new ExtensionError('invalid_source', `Zip file is larger than ${MAX_ZIP_BYTES / 1024 / 1024} MB`);
     const buf = readFileSync(zipPath);
     const archiveSha256 = createHash('sha256').update(buf).digest('hex');
     const tmp = mkdtempSync(join(this.base, '.tmp-'));

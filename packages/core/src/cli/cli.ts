@@ -1,16 +1,23 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { ApiClient, ApiError, DEFAULT_URL, redact } from './client.js';
 
 export interface CliOut { write(s: string): void; error(s: string): void }
 export interface CliFs { readFile(path: string): string; writeFile(path: string, data: string): void; /** Binary file as base64 (for --xlsx). */ readFileBase64?(path: string): string }
-export interface CliEnv { client?: ApiClient; out?: CliOut; env?: Record<string, string | undefined>; fs?: CliFs }
+export interface CliEnv {
+  client?: ApiClient; out?: CliOut; env?: Record<string, string | undefined>; fs?: CliFs;
+  /** Reads all of stdin (used by `--<secret> -` / `--<secret>-file -`). Defaults to the process stdin. */
+  stdin?: () => string;
+  /** Platform override (tests). */
+  platform?: string;
+}
 
 export const EXIT = { OK: 0, ERROR: 1, USAGE: 2, AUTH: 3, UNREACHABLE: 4, NOT_FOUND: 5 } as const;
 
 const HELP = [
   'abx - AdsBrowser CLI',
   '',
-  'Usage: abx [--url URL] [--key KEY] [--json] <command>',
+  'Usage: abx [--url URL] [--allow-remote] [--key-file F | env ABX_API_KEY] [--json] [--overwrite] <command>',
   '',
   'Commands:',
   '  status',
@@ -23,11 +30,11 @@ const HELP = [
   '  profiles from-template --template ID [--count N] [--name N] [--first N] [--login L] [--email E] [--os OS]',
   '  profiles quick [--name N] [--os OS] [--proxy P] [--start] [--headless]     (disposable; wiped on stop)',
   '  profiles save-regular <id> [--name N]',
-  '  profiles password <id> (--new P [--old P] | --remove --old P)   (or env ABX_PROFILE_NEW_PASSWORD / ABX_PROFILE_PASSWORD)',
+  '  profiles password <id> (--new-file F | env ABX_PROFILE_NEW_PASSWORD) [--old-file F | env ABX_PROFILE_PASSWORD] | --remove (old password required)',
   '  profiles trash <id>',
   '  profiles restore <id>',
   '  profiles purge <id>',
-  '  start <id> [--headless] [--password P]      (or env ABX_PROFILE_PASSWORD for protected profiles)',
+  '  start <id> [--headless] [--password-file F]      (or env ABX_PROFILE_PASSWORD for protected profiles)',
   '  stop <id>',
   '  state <id>',
   '  proxies parse (--file F | --text T)',
@@ -35,7 +42,7 @@ const HELP = [
   '  proxies assign --ids a,b --file F [--mode random|everyN|manual] [--n N] [--only-working]',
   '  proxies change-ip (--rotation ID | --profile ID)      (calls the stored change-IP URL; max once per 5 s)',
   '  rotations list | add (--profile ID | --proxy host:port) [--interval SEC 60..86400] | remove <id>',
-  '                       change-IP URL: env ABX_CHANGE_IP_URL or --change-url U (private/loopback targets are refused)',
+  '                       change-IP URL (a secret): env ABX_CHANGE_IP_URL or --change-url-file F (private/loopback targets are refused)',
   '  settings get | set [--one-by-one on|off] [--trash-days N (0 = never)]',
   '  localstorage export <id> --origins https://a.com,https://b.com [--out F]    (profile must be running)',
   '  localstorage import <id> --file F      (JSON: [{"origin":"https://a.com","items":{"k":"v"}}] or {"entries":[...]})',
@@ -43,7 +50,7 @@ const HELP = [
   '  cookies export <id> [--format json|netscape|header] [--out F]      (profile must be running)',
   '  cookies import <id> --file F [--format json|netscape|header] [--domain D]',
   '  history [--profile ID] [--action a,b] [--user U] [--from MS] [--to MS] [--limit N]',
-  '  bundle export --ids a,b --out F      (password: env ABX_BUNDLE_PASSWORD or --password-file F)',
+  '  bundle export --ids a,b --out F      (password: env ABX_BUNDLE_PASSWORD or --password-file F; --out refuses to overwrite unless --overwrite)',
   '  bundle import --file F',
   '  robot <id> (--sites a,b | --sites-file F) [--fraction all|half|third|random|0.5] [--dwell-min MS --dwell-max MS]',
   '              [--block-media] [--accept-consent] [--no-scroll] [--no-shuffle] [--timeout MS]',
@@ -56,12 +63,39 @@ const HELP = [
   '  extensions list | install (--zip P | --dir P) | verify <id> | remove <id>',
   '  audit [--verify] [--limit N]',
   '',
-  `API key: --key or ABX_API_KEY. URL: --url, ABX_API_URL, or ${DEFAULT_URL}.`,
+  'Secrets (API key, passwords, change-IP URL): prefer env vars or files. Every secret flag accepts --<name>-file F, and',
+  '  "--<name>-file -" or "--<name> -" reads it from stdin. --key / --password / --old / --new / --token / --change-url VALUE on',
+  '  the command line works but is visible in process listings and shell history (a warning is printed).',
+  `API key: --key-file or ABX_API_KEY. URL: --url, ABX_API_URL, or ${DEFAULT_URL}. Non-loopback URLs are refused (exit 2) without --allow-remote.`,
+  'Files written by the CLI (cookie/localStorage exports, bundles) are created exclusively (never overwritten unless --overwrite) with mode 0600;',
+  '  on Windows modes are ignored, so the CLI tries to restrict the file to the current user with icacls (best effort).',
   'Exit codes: 0 ok, 1 error, 2 usage, 3 auth, 4 unreachable, 5 not found.',
 ].join('\n');
 
 interface Parsed { pos: string[]; flags: Record<string, string | true> }
-const BOOL_FLAGS = new Set(['json', 'headless', 'trash', 'help', 'only-working', 'block-media', 'accept-consent', 'no-scroll', 'no-shuffle', 'dry-run', 'remove', 'verify', 'start']);
+const BOOL_FLAGS = new Set(['json', 'headless', 'trash', 'help', 'only-working', 'block-media', 'accept-consent', 'no-scroll', 'no-shuffle', 'dry-run', 'remove', 'verify', 'start', 'allow-remote', 'overwrite']);
+/** Flags whose value is a secret: also accepted as --<name>-file F, or '-' for stdin. */
+const SECRET_FLAGS = new Set(['key', 'password', 'old', 'new', 'token', 'change-url']);
+const LOOPBACK = /^(localhost|127(?:\.\d{1,3}){3}|::1)$/i;
+
+/** Best effort: restrict a freshly written secret file to the current user on Windows. Fixed args, no shell. */
+function restrictWindowsAcl(path: string, user: string | undefined): boolean {
+  if (!user || !/^[\w .\\@-]{1,104}$/.test(user)) return false;
+  try { execFileSync('icacls', [path, '/inheritance:r', '/grant:r', `${user}:F`], { stdio: 'ignore', timeout: 10_000, windowsHide: true }); return true; } catch { return false; }
+}
+
+/** Write a file that may hold secrets: exclusive create (wx) unless overwrite, mode 0600, Windows ACL hardening. */
+export function writeSecretFile(path: string, data: string, o: { overwrite?: boolean; platform?: string; user?: string; warn?: (s: string) => void } = {}): void {
+  try { writeFileSync(path, data, { encoding: 'utf8', mode: 0o600, flag: o.overwrite ? 'w' : 'wx' }); }
+  catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`Refusing to overwrite existing file ${path} (use --overwrite)`);
+    throw e;
+  }
+  if ((o.platform ?? process.platform) === 'win32') {
+    const ok = restrictWindowsAcl(path, o.user ?? process.env.USERNAME);
+    o.warn?.(`warning: file modes are ignored on Windows; ${ok ? 'restricted ' + path + ' to the current user with icacls' : 'could not restrict ' + path + ' (run icacls manually)'}. The file contains secrets.`);
+  }
+}
 
 class UsageError extends Error {}
 
@@ -100,18 +134,57 @@ export async function runCli(argv: string[], ctx: CliEnv = {}): Promise<number> 
       return pos.length === 0 && !flags.help ? EXIT.USAGE : EXIT.OK;
     }
 
+    let stdinCache: string | undefined;
+    const readStdin = (): string => {
+      if (stdinCache !== undefined) return '';
+      try { stdinCache = (ctx.stdin ?? (() => readFileSync(0, 'utf8')))(); } catch { throw new UsageError('Cannot read secret from stdin'); }
+      return stdinCache;
+    };
+    const rfile = (p: string): string => { try { return (ctx.fs?.readFile ?? ((q: string) => readFileSync(q, 'utf8')))(p); } catch { throw new UsageError(`Cannot read file: ${p}`); } };
+    // Warn (never echo the value) for every secret passed on argv, including flags no command consumes (e.g. --token).
+    for (const name of SECRET_FLAGS) {
+      const v = flags[name];
+      if (typeof v === 'string' && v !== '-') out.error(`warning: --${name} on the command line is visible in process listings and shell history; use --${name}-file, "--${name} -" (stdin) or an environment variable instead`);
+    }
+    /**
+     * Secret resolution: --<name>-file F (or '-' = stdin), --<name> VALUE ('-' = stdin; VALUE warns because argv is
+     * visible in process listings), then the env fallbacks. The value is never echoed.
+     */
+    const secret = (name: string, envNames: string[] = []): string | undefined => {
+      if (!SECRET_FLAGS.has(name)) throw new Error(`not a secret flag: ${name}`);
+      const strip = (v: string) => v.replace(/\r?\n$/, '');
+      const f = str(flags, `${name}-file`);
+      const v = str(flags, name);
+      if (f !== undefined && v !== undefined) throw new UsageError(`Use either --${name} or --${name}-file`);
+      if (f !== undefined) { const r = strip(f === '-' ? readStdin() : rfile(f)); if (!r) throw new UsageError(`--${name}-file is empty`); return r; }
+      if (v !== undefined) {
+        if (v === '-') { const r = strip(readStdin()); if (!r) throw new UsageError(`--${name} - read an empty value from stdin`); return r; }
+        return v;
+      }
+      for (const e of envNames) if (env[e]) return env[e];
+      return undefined;
+    };
+
     let client = ctx.client;
     if (!client) {
-      const key = str(flags, 'key') ?? env.ABX_API_KEY;
-      if (!key) throw new UsageError('API key required: pass --key or set ABX_API_KEY');
-      client = new ApiClient({ baseUrl: str(flags, 'url') ?? env.ABX_API_URL ?? DEFAULT_URL, apiKey: key });
+      const key = secret('key', ['ABX_API_KEY']);
+      if (!key) throw new UsageError('API key required: set ABX_API_KEY or pass --key-file (or --key - to read stdin)');
+      const baseUrl = str(flags, 'url') ?? env.ABX_API_URL ?? DEFAULT_URL;
+      let u: URL;
+      try { u = new URL(baseUrl); } catch { throw new UsageError('Invalid --url'); }
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new UsageError('--url must be http(s)');
+      if (!LOOPBACK.test(u.hostname.replace(/^\[|\]$/g, ''))) {
+        if (flags['allow-remote'] !== true) throw new UsageError(`Refusing to send the API key to non-loopback host "${u.hostname}" (pass --allow-remote if you really mean it)`);
+        out.error(`warning: sending the API key to remote host ${u.hostname}${u.protocol === 'http:' ? ' over plain http' : ''}`);
+      }
+      client = new ApiClient({ baseUrl, apiKey: key });
     }
     const json = flags.json === true;
     const emit = (data: unknown, human: (d: any) => string) => out.write(json ? JSON.stringify(redact(data), null, 2) : human(redact(data)));
     const need = (i: number) => { const v = pos[i]; if (!v) throw new UsageError('Missing argument'); return v; };
     const line = (p: any) => `${p.id}\t${p.name}${p.tags?.length ? `\t[${p.tags.join(',')}]` : ''}${p.deletedAt ? '\t(trashed)' : ''}`;
     const [cmd, sub] = pos;
-    const fs: CliFs = ctx.fs ?? { readFile: (p) => readFileSync(p, 'utf8'), writeFile: (p, d) => writeFileSync(p, d, { encoding: 'utf8', mode: 0o600 }), readFileBase64: (p) => readFileSync(p).toString('base64') };
+    const fs: CliFs = ctx.fs ?? { readFile: (p) => readFileSync(p, 'utf8'), writeFile: (p, d) => writeSecretFile(p, d, { overwrite: flags.overwrite === true, platform: ctx.platform, warn: out.error }), readFileBase64: (p) => readFileSync(p).toString('base64') };
     /** Text from --file (or --<inline> when allowed). */
     const readText = (f: Record<string, string | true>, inline?: string): string => {
       const file = str(f, 'file'); const txt = inline ? str(f, inline) : undefined;
@@ -125,8 +198,7 @@ export async function runCli(argv: string[], ctx: CliEnv = {}): Promise<number> 
       throw new UsageError(`${what} file must contain a JSON object`);
     };
     const bundlePassword = (): string => {
-      const pf = str(flags, 'password-file');
-      const pw = pf !== undefined ? fs.readFile(pf).replace(/\r?\n$/, '') : env.ABX_BUNDLE_PASSWORD;
+      const pw = secret('password', ['ABX_BUNDLE_PASSWORD']);
       if (!pw) throw new UsageError('Bundle password required: set ABX_BUNDLE_PASSWORD or pass --password-file');
       return pw;
     };
@@ -215,13 +287,13 @@ export async function runCli(argv: string[], ctx: CliEnv = {}): Promise<number> 
         case 'save-regular': emit(await client.saveRegular(need(2), str(flags, 'name')), (d) => `saved ${line(d)}`); break;
         case 'password': {
           const id = need(2);
-          const oldPw = str(flags, 'old') ?? env.ABX_PROFILE_PASSWORD;
+          const oldPw = secret('old', ['ABX_PROFILE_PASSWORD']);
           const body: Record<string, unknown> = {};
           if (oldPw !== undefined) body.oldPassword = oldPw;
           if (flags.remove === true) body.remove = true;
           else {
-            const nw = str(flags, 'new') ?? env.ABX_PROFILE_NEW_PASSWORD;
-            if (nw === undefined) throw new UsageError('--new (or ABX_PROFILE_NEW_PASSWORD) or --remove is required');
+            const nw = secret('new', ['ABX_PROFILE_NEW_PASSWORD']);
+            if (nw === undefined) throw new UsageError('--new-file (or ABX_PROFILE_NEW_PASSWORD) or --remove is required');
             body.newPassword = nw;
           }
           emit(await client.setPassword(id, body), (d) => (d.passwordProtected ? 'password set' : 'password removed'));
@@ -230,7 +302,7 @@ export async function runCli(argv: string[], ctx: CliEnv = {}): Promise<number> 
         default: throw new UsageError(`Unknown profiles subcommand: ${sub ?? '(none)'}`);
       }
     } else if (cmd === 'start') {
-      emit(await client.startProfile(need(1), { headless: flags.headless === true, password: str(flags, 'password') ?? env.ABX_PROFILE_PASSWORD }), (d) => `started pid=${d.pid} port=${d.port} ws=${d.wsEndpoint}`);
+      emit(await client.startProfile(need(1), { headless: flags.headless === true, password: secret('password', ['ABX_PROFILE_PASSWORD']) }), (d) => `started pid=${d.pid} port=${d.port} ws=${d.wsEndpoint}`);
     } else if (cmd === 'stop') {
       emit(await client.stopProfile(need(1)), (d) => (d.wasRunning ? 'stopped' : 'was not running'));
     } else if (cmd === 'state') {
@@ -274,8 +346,8 @@ export async function runCli(argv: string[], ctx: CliEnv = {}): Promise<number> 
     } else if (cmd === 'rotations') {
       if (sub === 'list') emit(await client.listRotations(), (d) => d.map((r: any) => `${r.id}\t${r.profileId ? 'profile ' + r.profileId : 'proxy ' + r.proxy.host + ':' + r.proxy.port}\t${r.changeIpUrl}\t${r.intervalSec ? r.intervalSec + 's' : 'manual'}\t${r.lastResult ? (r.lastResult.ok ? 'last ok' : 'last ' + r.lastResult.error) : '-'}`).join('\n') || '(no rotations)');
       else if (sub === 'add') {
-        const url = str(flags, 'change-url') ?? env.ABX_CHANGE_IP_URL;
-        if (!url) throw new UsageError('change-IP URL required: set ABX_CHANGE_IP_URL or pass --change-url');
+        const url = secret('change-url', ['ABX_CHANGE_IP_URL']);
+        if (!url) throw new UsageError('change-IP URL required: set ABX_CHANGE_IP_URL or pass --change-url-file');
         const pf = str(flags, 'profile'), px = str(flags, 'proxy');
         if ((pf === undefined) === (px === undefined)) throw new UsageError('Provide exactly one of --profile or --proxy');
         const body: Record<string, unknown> = { changeIpUrl: url };

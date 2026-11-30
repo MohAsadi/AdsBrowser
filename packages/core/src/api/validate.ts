@@ -116,15 +116,30 @@ export function proxyOrBad(v: unknown, where: string): ProxyConfig {
 
 export interface ProfileDeps { statuses?: StatusStore; knownExtension?: (id: string) => boolean }
 
+const FP_KEYS = ['seed', 'os', 'userAgent', 'screen', 'hardwareConcurrency', 'deviceMemory', 'gpu', 'timezone', 'languages', 'geolocation', 'webrtc', 'availScreen', 'viewport', 'devicePixelRatio'] as const;
+
 function checkFingerprint(f: unknown): ProfileData['fingerprint'] {
   if (!f || typeof f !== 'object' || Array.isArray(f)) bad('fingerprint {seed, os} is required');
   const o = f as O;
+  for (const k of Object.keys(o)) if (FORBIDDEN_KEYS.has(k)) bad('fingerprint contains a forbidden key');
   if (typeof o.seed !== 'number' || !Number.isFinite(o.seed) || !['windows', 'macos', 'linux'].includes(o.os as string)) bad('fingerprint {seed, os} is required');
   if (JSON.stringify(o).length > 8192) bad('fingerprint is too large');
+  exact(o, FP_KEYS, 'fingerprint');
   for (const k of ['userAgent', 'timezone']) if (o[k] !== undefined && (typeof o[k] !== 'string' || (o[k] as string).length > 500)) bad(`fingerprint.${k} must be a string`);
   for (const k of ['hardwareConcurrency', 'deviceMemory']) if (o[k] !== undefined && (typeof o[k] !== 'number' || !Number.isFinite(o[k] as number))) bad(`fingerprint.${k} must be a number`);
-  if (o.languages !== undefined && (!Array.isArray(o.languages) || o.languages.some((x) => typeof x !== 'string'))) bad('fingerprint.languages must be string[]');
-  return o as unknown as ProfileData['fingerprint'];
+  if (o.languages !== undefined && (!Array.isArray(o.languages) || o.languages.length > 20 || o.languages.some((x) => typeof x !== 'string' || x.length > 35))) bad('fingerprint.languages must be string[]');
+  if (o.screen !== undefined) { const s = obj(o.screen, 'fingerprint.screen'); exact(s, ['width', 'height'], 'fingerprint.screen'); int(s, 'width', { min: 200, max: 16000 }); int(s, 'height', { min: 200, max: 16000 }); }
+  for (const k of ['availScreen', 'viewport'] as const) if (o[k] !== undefined) { const s = obj(o[k], `fingerprint.${k}`); exact(s, ['width', 'height'], `fingerprint.${k}`); int(s, 'width', { min: 100, max: 16000 }); int(s, 'height', { min: 100, max: 16000 }); }
+  if (o.devicePixelRatio !== undefined) { if (typeof o.devicePixelRatio !== 'number' || !Number.isFinite(o.devicePixelRatio) || o.devicePixelRatio < 0.5 || o.devicePixelRatio > 5) bad('fingerprint.devicePixelRatio must be a number between 0.5 and 5'); }
+  if (o.gpu !== undefined) { const s = obj(o.gpu, 'fingerprint.gpu'); exact(s, ['vendor', 'renderer'], 'fingerprint.gpu'); str(s, 'vendor', { max: 200 }); str(s, 'renderer', { max: 300 }); }
+  if (o.geolocation !== undefined) { const s = obj(o.geolocation, 'fingerprint.geolocation'); exact(s, ['lat', 'lon', 'accuracy'], 'fingerprint.geolocation'); num(s, 'lat', { min: -90, max: 90 }); num(s, 'lon', { min: -180, max: 180 }); num(s, 'accuracy', { min: 0, max: 100000, optional: true }); }
+  if (o.webrtc !== undefined) {
+    if (typeof o.webrtc === 'string') oneOf(o, 'webrtc', ['masked', 'real', 'disabled', 'disabled-udp'] as const);
+    else { const s = obj(o.webrtc, 'fingerprint.webrtc'); exact(s, ['ip'], 'fingerprint.webrtc'); str(s, 'ip', { min: 1, max: 100 }); }
+  }
+  const out: Record<string, unknown> = {};
+  for (const k of FP_KEYS) if (o[k] !== undefined) out[k] = structuredClone(o[k]);
+  return out as unknown as ProfileData['fingerprint'];
 }
 
 /** Whitelisting validator for create (partial=false) and PATCH (partial=true). */

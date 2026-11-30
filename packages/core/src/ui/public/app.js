@@ -29,7 +29,35 @@ function saveToken(t) { state.token = t; try { sessionStorage.setItem(TOKEN_KEY,
 function logout() {
   state.token = '';
   try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ }
+  clearTimeout(idleTimer); idleTimer = 0;
+  for (const d of document.querySelectorAll('dialog[open]')) d.close(); // 'close' handler wipes secret fields
+  $('engine-warn').hidden = true;
   showLogin();
+}
+
+// ---------- inactivity logout (token is dropped from sessionStorage after IDLE_MS without input) ----------
+const IDLE_MS = 15 * 60 * 1000;
+let idleTimer = 0;
+function bumpIdle() {
+  if (!state.token) return;
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => { logout(); msg('Signed out after 15 minutes of inactivity.', true); }, IDLE_MS);
+}
+for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchstart']) document.addEventListener(ev, bumpIdle, { capture: true, passive: true });
+
+// ---------- secrets never linger in closed dialogs (also covers Esc / backdrop close) ----------
+function wipeDialog(d) {
+  for (const f of d.querySelectorAll('textarea, input[type=password], #cdp-url, #rot-url')) f.value = '';
+}
+for (const d of document.querySelectorAll('dialog')) d.addEventListener('close', () => wipeDialog(d));
+
+// ---------- stock-engine warning ----------
+async function checkEngine() {
+  try {
+    const st = await api('GET', '/status');
+    const stock = !!st && typeof st.engine === 'string' && st.engine.startsWith('stock');
+    $('engine-warn').hidden = !stock;
+  } catch { /* leave the banner as is */ }
 }
 function showLogin() {
   $('login').hidden = false; $('btn-logout').hidden = true;
@@ -804,6 +832,8 @@ function start() {
 
 function enter() {
   $('login').hidden = true; $('btn-logout').hidden = false;
+  bumpIdle();
+  checkEngine();
   showView(state.view);
 }
 

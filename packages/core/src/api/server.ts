@@ -41,6 +41,11 @@ export interface ApiOptions {
    * here (ABX_ALLOW_PRIVATE_CHANGE_IP=1 in main.ts). It is deliberately not settable through the API, CLI, MCP or UI.
    * `call`, `clock`, `dnsLookup` are test hooks.
    */
+  /**
+   * Proxy checks (/v1/proxies/check, assign with onlyWorking) refuse private/loopback/link-local proxy hosts (SSRF /
+   * internal port scan) unless the OPERATOR sets this (ABX_ALLOW_PRIVATE_PROXY_CHECK=1 in main.ts). Not settable via API.
+   */
+  allowPrivateProxyCheck?: boolean;
   changeIp?: { allowPrivate?: boolean; call?: (url: string, o: ChangeIpOptions) => Promise<ChangeIpResult>; clock?: Clock; dnsLookup?: ChangeIpOptions['dnsLookup'] };
   /** Profile-data vault + session bundles (routes /v1/vault/*, /v1/profiles/:id/vault, /v1/export-sessions, /v1/import-sessions). Off when omitted. */
   vault?: Vault;
@@ -77,12 +82,42 @@ export function createApiServer(opts: ApiOptions) {
   const limit = opts.rateLimitPerMin ?? 120;
   const hits = new Map<string, { start: number; n: number }>();
 
-  function rateLimited(keyId: string): boolean {
+  /** Fixed-window counter; the map is pruned so rotating client ids cannot grow it without bound. */
+  function bump(bucket: string, max: number): boolean {
     const now = Date.now();
-    const h = hits.get(keyId);
-    if (!h || now - h.start >= 60_000) { hits.set(keyId, { start: now, n: 1 }); return false; }
+    const h = hits.get(bucket);
+    if (!h || now - h.start >= 60_000) {
+      if (!h && hits.size >= 512) for (const [k, v] of hits) if (now - v.start >= 60_000) hits.delete(k);
+      hits.set(bucket, { start: now, n: 1 });
+      return false;
+    }
     h.n++;
-    return h.n > limit;
+    return h.n > max;
+  }
+  /**
+   * Buckets are per client (User-Agent) and per endpoint class (reads vs writes), so a UI poller cannot starve the
+   * CLI/MCP; a global ceiling (4x) still bounds a client that rotates its User-Agent.
+   */
+  function rateLimited(req: IncomingMessage): boolean {
+    const cls = (req.method ?? 'GET') === 'GET' ? 'r' : 'w';
+    const ua = createHash('sha256').update(String(req.headers['user-agent'] ?? '')).digest('hex').slice(0, 16);
+    const a = bump(`${cls}:${ua}`, limit);
+    const b = bump('all', limit * 4);
+    return a || b;
+  }
+
+  // Pre-auth failure throttle: after AUTH_FREE failures the whole API answers 429 for an exponentially growing window
+  // (1s, 2s, 4s ... max 60s), and the compare is skipped while blocked so guesses cannot be tried during the window.
+  const AUTH_FREE = 10;
+  const auth = { n: 0, last: 0, until: 0 };
+  function authBlocked(): number {
+    const now = Date.now();
+    if (auth.n > 0 && now - auth.last > 10 * 60_000) auth.n = 0;
+    return now < auth.until ? Math.ceil((auth.until - now) / 1000) : 0;
+  }
+  function authFailed() {
+    auth.n++; auth.last = Date.now();
+    if (auth.n >= AUTH_FREE) auth.until = auth.last + Math.min(60_000, 1000 * 2 ** (auth.n - AUTH_FREE));
   }
 
   function send(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}) {
@@ -137,7 +172,7 @@ export function createApiServer(opts: ApiOptions) {
     const [, r1, id, action] = parts;
 
     if (r1 === 'status' && parts.length === 2 && method === 'GET') {
-      return send(res, 200, { ok: true, engine: opts.launcher.engineId, running: opts.launcher.list().length });
+      return send(res, 200, { ok: true, engine: opts.launcher.engineId, running: opts.launcher.list().length, kdf: opts.store.kdfName() });
     }
     if (vaultApi && (await vaultApi.handle(req, res, url, parts.slice(1), method))) return;
     if (await features.handle(req, res, url, parts.slice(1), method)) return;
@@ -160,15 +195,20 @@ export function createApiServer(opts: ApiOptions) {
       if (method === 'PATCH') {
         const cur = requireProfile(id);
         const patch = validateData(await readBody(req), true);
-        // a masked password echoed back from GET means "unchanged"
-        if (patch.proxy && patch.proxy.password === '***') patch.proxy = { ...patch.proxy, password: cur.proxy?.password };
+        // A masked password echoed back from GET means "unchanged" -- but only while the destination is unchanged,
+        // otherwise the stored credential would be re-sent to an attacker-chosen host.
+        if (patch.proxy && patch.proxy.password === '***') {
+          const c = cur.proxy, n = patch.proxy;
+          if (!c?.password || c.type !== n.type || c.host !== n.host || c.port !== n.port || (c.username ?? '') !== (n.username ?? '')) bad('Re-enter the proxy password');
+          patch.proxy = { ...n, password: c.password };
+        }
         const next = opts.store.update(id, patch);
         recordDiff(cur, next);
         return send(res, 200, maskProfile(next));
       }
       if (method === 'DELETE') {
         requireProfile(id);
-        if (opts.launcher.status(id).running) throw new HttpError(409, 'Profile is running; stop it first');
+        if (opts.launcher.busy(id)) throw new HttpError(409, 'Profile is running; stop it first');
         if (url.searchParams.get('purge') === '1') opts.store.purge(id); else { opts.store.trash(id); features.record('trashed', id); }
         return send(res, 200, { ok: true });
       }
@@ -183,15 +223,15 @@ export function createApiServer(opts: ApiOptions) {
       requireProfile(id);
       const b = await readBody(req);
       if (b.password !== undefined && (typeof b.password !== 'string' || b.password.length > 256)) bad('password must be a string');
-      features.throttle(id);
+      features.throttle(id, req);
       try {
         const i = await features.startQueued(() => opts.launcher.start(id, { headless: b.headless === true, password: b.password }));
-        features.clearFailures(id);
+        features.clearFailures(id, req);
         features.record('started', id, { details: { headless: b.headless === true } });
         return send(res, 200, { port: i.port, wsEndpoint: i.wsEndpoint, pid: i.pid });
       } catch (e) {
         if (e instanceof LauncherError) {
-          if (e.code === 'locked') features.failedPassword(id);
+          if (e.code === 'locked') features.failedPassword(id, req);
           throw launcherHttpError(e);
         }
         throw e;
@@ -214,9 +254,13 @@ export function createApiServer(opts: ApiOptions) {
       if (!hn || !LOOPBACK_HOSTS.has(hn)) throw new HttpError(403, 'Forbidden host');
       // This API is for programs, not browsers: refuse any cross-origin / preflight traffic.
       if (req.headers.origin !== undefined || req.method === 'OPTIONS') throw new HttpError(403, 'Browser requests are not allowed');
+      const wait = authBlocked();
+      if (wait) return send(res, 429, { error: 'Too many failed authentications' }, { 'retry-after': String(wait) });
       const m = /^Bearer (.+)$/.exec(req.headers.authorization ?? '');
-      if (!m || !safeEqual(m[1], opts.apiKey)) throw new HttpError(401, 'Unauthorized');
-      if (rateLimited('k')) throw new HttpError(429, 'Rate limit exceeded');
+      if (!m) throw new HttpError(401, 'Unauthorized'); // no credential presented: not a guess, not counted
+      if (!safeEqual(m[1], opts.apiKey)) { authFailed(); throw new HttpError(401, 'Unauthorized'); }
+      auth.n = 0; auth.until = 0;
+      if (rateLimited(req)) throw new HttpError(429, 'Rate limit exceeded');
       await route(req, res);
     })().catch((e) => {
       if (res.headersSent) return res.end();

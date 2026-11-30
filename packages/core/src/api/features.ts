@@ -5,9 +5,11 @@
  * Every thrown HttpError message is fixed text; anything else becomes a generic 500 in server.ts.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { randomInt, randomUUID } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
+import { lookup as dnsLookupDefault } from 'node:dns';
+import { isIP } from 'node:net';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { isAbsolute, resolve, sep } from 'node:path';
+import { basename, isAbsolute, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { LauncherError } from '../launcher/launcher.js';
 import { ProfilePasswordError, type Profile, type ProfileData } from '../store/profileStore.js';
@@ -21,7 +23,7 @@ import {
 import { parseProxyList } from '../proxy/parse.js';
 import { assignProxies, type ProxyEntry, type ProxyStatus } from '../proxy/assign.js';
 import { checkProxies } from '../proxy/check.js';
-import { BLOCKED_TARGET, ChangeIpUrlError, MAX_ROTATION_SEC, MIN_ROTATION_SEC, RotationScheduler, callChangeIpUrl, systemClock, validateChangeIpUrl, type ChangeIpOptions, type ChangeIpResult } from '../proxy/rotation.js';
+import { BLOCKED_TARGET, ChangeIpUrlError, isPrivateAddress, privateName, MAX_ROTATION_SEC, MIN_ROTATION_SEC, RotationScheduler, callChangeIpUrl, systemClock, validateChangeIpUrl, type ChangeIpOptions, type ChangeIpResult } from '../proxy/rotation.js';
 import type { ProxyConfig } from '../engine/adapter.js';
 import { parseBulkImport, parseBulkRecords, BulkImportError, type BulkField } from '../data/bulkImport.js';
 import { readXlsx, XlsxError } from '../data/xlsx.js';
@@ -102,16 +104,56 @@ export function createFeatures(deps: FeatureDeps) {
 
   const rec = (action: HistoryAction, profileId: string, extra: { before?: unknown; after?: unknown; details?: Record<string, unknown>; user?: string } = {}) => state.record({ profileId, action, ...extra });
 
-  // ---------- password attempt throttle (per profile) ----------
-  const fails = new Map<string, { start: number; n: number }>();
-  function throttle(id: string) {
-    const f = fails.get(id);
-    if (f && Date.now() - f.start < 60_000 && f.n >= 5) throw new HttpError(429, 'Too many wrong passwords; try again later');
+  // ---------- password attempt throttle (per profile AND client) ----------
+  // A wrong-password lockout must not let anyone holding the API key lock the owner out of a profile: counters are
+  // per (profile, client) with a backoff that decays (one step per minute), plus a high per-profile ceiling.
+  const fails = new Map<string, { n: number; last: number }>();
+  const clientOf = (req: IncomingMessage) => createHash('sha256').update(String(req.headers['user-agent'] ?? '')).digest('hex').slice(0, 12);
+  const decayed = (f: { n: number; last: number } | undefined, now: number) => (f ? Math.max(0, f.n - Math.floor((now - f.last) / 60_000)) : 0);
+  const waitMs = (n: number) => (n < 3 ? 0 : Math.min(60_000, 1000 * 2 ** (n - 3)));
+  function throttle(id: string, req: IncomingMessage) {
+    const now = Date.now();
+    const f = fails.get(`${id}|${clientOf(req)}`);
+    const n = decayed(f, now);
+    if (f && n >= 3 && now - f.last < waitMs(n)) throw new HttpError(429, 'Too many wrong passwords; try again later');
+    let total = 0;
+    for (const [k, v] of fails) if (k.startsWith(`${id}|`)) total += decayed(v, now);
+    if (total >= 40) throw new HttpError(429, 'Too many wrong passwords; try again later');
   }
-  function failed(id: string) {
-    const f = fails.get(id);
-    if (!f || Date.now() - f.start >= 60_000) fails.set(id, { start: Date.now(), n: 1 }); else f.n++;
+  function failed(id: string, req: IncomingMessage) {
+    const now = Date.now(), k = `${id}|${clientOf(req)}`;
+    const f = fails.get(k);
+    fails.set(k, { n: decayed(f, now) + 1, last: now });
+    if (fails.size > 1000) for (const [kk, v] of fails) if (decayed(v, now) === 0) fails.delete(kk);
   }
+  const clearFails = (id: string, req: IncomingMessage) => { fails.delete(`${id}|${clientOf(req)}`); };
+
+  // ---------- heavy key-derivation endpoints (bundle export/import, KDF upgrade) ----------
+  // scrypt/argon2 cost CPU; allow one at a time and a small number per minute so they cannot starve the event loop.
+  let heavyBusy = false;
+  const heavyHits: number[] = [];
+  async function heavy<T>(fn: () => Promise<T> | T): Promise<T> {
+    const now = Date.now();
+    while (heavyHits.length && now - heavyHits[0]! > 60_000) heavyHits.shift();
+    if (heavyBusy || heavyHits.length >= 10) throw new HttpError(429, 'Busy; try again shortly');
+    heavyHits.push(now); heavyBusy = true;
+    try { return await fn(); } finally { heavyBusy = false; }
+  }
+
+  // ---------- proxy host guard (SSRF / internal port scan through proxy checks) ----------
+  const proxyDns = (opts.changeIp?.dnsLookup ?? dnsLookupDefault) as unknown as (h: string, o: { all: true }, cb: (e: Error | null, a?: Array<{ address: string }>) => void) => void;
+  /** Returns the config to actually connect with (host pinned to the validated address) or undefined when refused. */
+  async function guardProxy(p: ProxyConfig): Promise<ProxyConfig | undefined> {
+    if (opts.allowPrivateProxyCheck === true) return p;
+    const host = p.host.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+    if (isIP(host)) return isPrivateAddress(host) ? undefined : p;
+    if (privateName(host)) return undefined;
+    const addrs = await new Promise<Array<{ address: string }> | undefined>((r) => proxyDns(host, { all: true }, (e, a) => r(e || !a?.length ? undefined : a)));
+    if (!addrs || addrs.some((a) => isPrivateAddress(a.address))) return undefined;
+    return { ...p, host: addrs[0]!.address };
+  }
+  const CHECK_FAILED = 'Proxy check failed';
+  const CHECK_BLOCKED = 'Proxy host is not allowed (private/loopback address)';
 
   // ---------- busy leases + CDP ----------
   const busy = new Map<string, { kind: string; ac: AbortController }>();
@@ -314,12 +356,16 @@ export function createFeatures(deps: FeatureDeps) {
       const list = b.proxy !== undefined ? [b.proxy] : arr(b, 'proxies', { max: 50, min: 1 })!;
       const parsed = list.map((x) => proxyFromInput(x));
       const valid = parsed.flatMap((p, index) => ('proxy' in p ? [{ index, proxy: p.proxy }] : []));
-      const results = await checkProxies(valid.map((v) => v.proxy), {
+      const pinned = await Promise.all(valid.map((v) => guardProxy(v.proxy)));
+      const allowed = valid.map((v, k) => ({ v, k })).filter((x) => pinned[x.k]);
+      const raw = await checkProxies(allowed.map((x) => pinned[x.k]!), {
         ...(opts.proxyCheck ?? {}), timeoutMs: int(b, 'timeoutMs', { min: 1000, max: 30000, optional: true }) ?? opts.proxyCheck?.timeoutMs,
         concurrency: int(b, 'concurrency', { min: 1, max: 10, optional: true }) ?? 5,
       });
+      const results: any[] = valid.map(() => ({ ok: false, latencyMs: 0, error: CHECK_BLOCKED }));
+      allowed.forEach((x, j) => { const r = raw[j]!; results[x.k] = r.ok ? r : { ok: false, latencyMs: r.latencyMs, error: CHECK_FAILED }; });
       const out = parsed.map((p, index) => ('error' in p ? { index, ok: false, error: p.error } : null));
-      valid.forEach((v, k) => { const r = results[k]!; out[v.index] = { index: v.index, proxy: maskProxy(v.proxy), ...r, error: scrub(r.error, v.proxy) } as never; });
+      valid.forEach((v, k) => { out[v.index] = { index: v.index, proxy: maskProxy(v.proxy), ...results[k] } as never; });
       return send(res, 200, { results: out });
     }
     if (sub === 'change-ip') return changeIpRoute(res, b);
@@ -342,8 +388,12 @@ export function createFeatures(deps: FeatureDeps) {
       if (onlyWorking && entries.some((e) => e.status === undefined)) {
         const need = entries.map((e, i) => ({ e, i })).filter((x) => x.e.status === undefined);
         if (need.length > 50) bad('onlyWorking can check at most 50 proxies without a status; check them first');
-        const rs = await checkProxies(need.map((x) => x.e.proxy), { ...(opts.proxyCheck ?? {}), timeoutMs: int(b, 'timeoutMs', { min: 1000, max: 30000, optional: true }) ?? opts.proxyCheck?.timeoutMs, concurrency: 10 });
-        need.forEach((x, k) => { x.e.status = rs[k]!.ok ? 'working' : 'dead'; });
+        const pin = await Promise.all(need.map((x) => guardProxy(x.e.proxy)));
+        const okNeed = need.filter((_, k) => pin[k]);
+        const okPin = pin.filter((x): x is ProxyConfig => !!x);
+        const rs0 = await checkProxies(okPin, { ...(opts.proxyCheck ?? {}), timeoutMs: int(b, 'timeoutMs', { min: 1000, max: 30000, optional: true }) ?? opts.proxyCheck?.timeoutMs, concurrency: 10 });
+        need.forEach((x) => { x.e.status = 'dead'; });
+        okNeed.forEach((x, k) => { x.e.status = rs0[k]!.ok ? 'working' : 'dead'; });
         checked = true;
       }
       const existing = new Set(ids.filter((id) => { const p = store.get(id); return p && !p.deletedAt; }));
@@ -519,7 +569,7 @@ export function createFeatures(deps: FeatureDeps) {
     const ids = profileIds(b, 'ids');
     const password = str(b, 'password', { min: 8, max: 256 })!;
     const profiles = ids.map((id) => { const p = store.get(id); if (!p) throw new HttpError(404, 'No such profile'); return p; });
-    const buf = exportBundle(profiles, password);
+    const buf = await heavy(() => exportBundle(profiles, password));
     send(res, 200, { bundle: buf.toString('base64'), profiles: profiles.length });
   }
 
@@ -530,7 +580,7 @@ export function createFeatures(deps: FeatureDeps) {
     if (!/^[A-Za-z0-9+/]+=*$/.test(text)) bad('bundle must be base64');
     const password = str(b, 'password', { min: 1, max: 256 })!;
     let contents;
-    try { contents = importBundle(Buffer.from(text, 'base64'), password); }
+    try { contents = await heavy(() => importBundle(Buffer.from(text, 'base64'), password)); }
     catch (e) { if (e instanceof BundleError) bad(e.message); throw e; }
     if (contents.profiles.length > 1000) bad('Bundle has too many profiles');
     const names = nameSet();
@@ -760,7 +810,7 @@ export function createFeatures(deps: FeatureDeps) {
     requireProfile(id);
     const b = await needBody(req);
     exact(b, ['newPassword', 'oldPassword', 'remove'], 'body');
-    throttle(id);
+    throttle(id, req);
     const oldPassword = str(b, 'oldPassword', { optional: true, max: 256 });
     try {
       if (bool(b, 'remove') === true) {
@@ -770,13 +820,13 @@ export function createFeatures(deps: FeatureDeps) {
           store.removePassword(id, oldPassword!);
         }
       } else {
-        store.setPassword(id, str(b, 'newPassword', { min: 6, max: 256 })!, oldPassword);
+        store.setPassword(id, str(b, 'newPassword', { min: 8, max: 256 })!, oldPassword);
       }
     } catch (e) {
-      if (e instanceof ProfilePasswordError) { failed(id); throw new HttpError(403, 'Wrong profile password'); }
+      if (e instanceof ProfilePasswordError) { failed(id, req); throw new HttpError(403, 'Wrong profile password'); }
       throw e;
     }
-    fails.delete(id);
+    clearFails(id, req);
     send(res, 200, { ok: true, passwordProtected: store.isPasswordProtected(id) });
   }
 
@@ -1046,6 +1096,21 @@ export function createFeatures(deps: FeatureDeps) {
       case 'templates': if (n > 2) return false; await templatesRoute(req, res, method, r2); return true;
       case 'history': if (n !== 1) return false; historyRoute(res, method, url); return true;
       case 'export': if (n !== 1) return false; if (method !== 'POST') throw new HttpError(405, 'Method not allowed'); await bundleExport(req, res); return true;
+      case 'store': {
+        if (n !== 2 || r2 !== 'upgrade-kdf') return false;
+        if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+        const b = await needBody(req); exact(b, ['password'], 'body');
+        const password = str(b, 'password', { min: 1, max: 256 })!; // master password: never logged/audited/echoed
+        try {
+          const r = await heavy(() => store.upgradeKdf(password));
+          send(res, 200, { kdf: store.kdfName(), upgraded: r.upgraded, backup: r.backupPath ? basename(r.backupPath) : undefined });
+        } catch (e) {
+          if (e instanceof HttpError) throw e;
+          if (/wrong master password/i.test((e as Error).message)) throw new HttpError(403, 'Wrong master password');
+          throw e;
+        }
+        return true;
+      }
       case 'import-bundle': if (n !== 1) return false; if (method !== 'POST') throw new HttpError(405, 'Method not allowed'); await bundleImport(req, res); return true;
       case 'layout': if (n !== 2 || r2 !== 'tile') return false; if (method !== 'POST') throw new HttpError(405, 'Method not allowed'); await layoutRoute(req, res); return true;
       case 'schedules': if (n > 2) return false; await schedulesRoute(req, res, method, r2); return true;
@@ -1102,7 +1167,7 @@ export function createFeatures(deps: FeatureDeps) {
   }
 
   return {
-    handle, record: rec, throttle, failedPassword: failed, clearFailures: (id: string) => fails.delete(id), abortProfile,
+    handle, record: rec, throttle, failedPassword: failed, clearFailures: clearFails, abortProfile,
     profileDeps, state, startQueued, sweepTrash, settings: effective,
     async close() {
       scheduler.stop();

@@ -9,6 +9,7 @@ import { ARGON2_DEFAULT, KdfParamError, decrypt, deriveKey, deriveKeyArgon2id, e
 import type { FingerprintConfig, ProxyConfig } from '../engine/adapter.js';
 import type { AuditSink } from '../features/audit.js';
 import type { StatusStore } from '../features/status.js';
+import { decryptCompat, encryptAad } from './aead.js';
 import { checkPassword, hashPassword, type PasswordLock } from '../features/password.js';
 import { validateBookmarks, validateExtensionIds, validateStartPages } from '../features/validate.js';
 
@@ -165,7 +166,7 @@ export class ProfileStore {
     const setMeta = this.db.prepare('INSERT OR REPLACE INTO meta VALUES (?,?)');
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      for (const r of rows) upd.run(encrypt(newKey, decrypt(this.key, Buffer.from(r.data))), r.id);
+      for (const r of rows) upd.run(encryptAad(newKey, decryptCompat(this.key, Buffer.from(r.data), r.id).plain, r.id), r.id);
       setMeta.run('salt', newSalt);
       setMeta.run('kdf', serializeKdfParams(ARGON2_DEFAULT));
       setMeta.run('check', encrypt(newKey, 'ok'));
@@ -193,7 +194,7 @@ export class ProfileStore {
     const { lock: _l, passwordProtected: _p, ...clean } = data as StoredData & { passwordProtected?: boolean };
     this.validate(clean);
     const p: Profile = { ...clean, id: randomUUID(), createdAt: Date.now() };
-    this.db.prepare('INSERT INTO profiles VALUES (?,?,?,?)').run(p.id, p.createdAt, null, encrypt(this.key, JSON.stringify(clean)));
+    this.db.prepare('INSERT INTO profiles VALUES (?,?,?,?)').run(p.id, p.createdAt, null, encryptAad(this.key, JSON.stringify(clean), p.id));
     mkdirSync(this.userDataDir(p.id), { recursive: true });
     this.audit?.record(clean.ephemeral ? 'profile.create_quick' : 'profile.create', { profileId: p.id, name: clean.name });
     return p;
@@ -241,14 +242,14 @@ export class ProfileStore {
 
   private readStored(id: string): StoredData | undefined {
     const r = this.db.prepare('SELECT data FROM profiles WHERE id=?').get(id) as any;
-    return r ? (JSON.parse(decrypt(this.key, Buffer.from(r.data))) as StoredData) : undefined;
+    return r ? (JSON.parse(decryptCompat(this.key, Buffer.from(r.data), id).plain) as StoredData) : undefined;
   }
 
   private rawUpdate(id: string, fn: (d: StoredData) => StoredData): Profile {
     const cur = this.readStored(id);
     if (!cur) throw new Error('No such profile');
     const next = fn(cur);
-    this.db.prepare('UPDATE profiles SET data=? WHERE id=?').run(encrypt(this.key, JSON.stringify(next)), id);
+    this.db.prepare('UPDATE profiles SET data=? WHERE id=?').run(encryptAad(this.key, JSON.stringify(next), id), id);
     return this.get(id)!;
   }
 
@@ -328,7 +329,7 @@ export class ProfileStore {
   close() { this.db.close(); }
 
   private hydrate(r: any): Profile {
-    const { lock, ...data } = JSON.parse(decrypt(this.key, Buffer.from(r.data))) as StoredData;
+    const { lock, ...data } = JSON.parse(decryptCompat(this.key, Buffer.from(r.data), r.id).plain) as StoredData;
     return { ...data, id: r.id, createdAt: r.created_at, deletedAt: r.deleted_at ?? undefined, ...(lock ? { passwordProtected: true } : {}) };
   }
 }

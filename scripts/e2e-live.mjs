@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { createServer } from 'node:http';
 import { chromium } from 'playwright-core';
 
-const KEY = 'e2e-key-1234567890';
+const KEY = 'e2e-key-1234567890-abcdefghijklmnopqrstuvwxyz';
 const dir = mkdtempSync(join(tmpdir(), 'abx-e2e-'));
 const results = [];
 const ok = (name, cond, extra = '') => { results.push([name, !!cond, extra]); console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}${extra ? '  — ' + extra : ''}`); };

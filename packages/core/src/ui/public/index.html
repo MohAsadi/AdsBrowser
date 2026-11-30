@@ -21,6 +21,10 @@
     <button type="button" id="btn-logout" class="ghost" hidden>Forget token</button>
   </header>
 
+  <div id="engine-warn" class="warn" role="alert" hidden>
+    <strong>Stock engine in use.</strong> Profiles run on a stock Chromium: fingerprints are only emulated through DevTools (consistency, not detection resistance), so sites can still tell profiles apart or detect automation. Use a patched engine if that matters.
+  </div>
+
   <main id="main">
     <section id="login" hidden>
       <form id="login-form" autocomplete="off">

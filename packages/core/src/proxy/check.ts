@@ -43,7 +43,8 @@ export function defaultFetchIpInfo(timeoutMs = 15000): FetchIpInfo {
           headers: { host: 'ip-api.com' },
         }, (res) => {
           const chunks: Buffer[] = [];
-          res.on('data', (c) => chunks.push(c));
+          let size = 0;
+          res.on('data', (c: Buffer) => { size += c.length; if (size > 64 * 1024) { req.destroy(new Error('response too large')); return; } chunks.push(c); });
           res.on('end', () => (res.statusCode === 200 ? resolve(Buffer.concat(chunks).toString()) : reject(new Error(`HTTP ${res.statusCode}`))));
           res.on('error', reject);
         });
@@ -51,7 +52,8 @@ export function defaultFetchIpInfo(timeoutMs = 15000): FetchIpInfo {
         req.on('error', reject);
         req.end();
       });
-      const j = JSON.parse(body) as Record<string, unknown>;
+      let j: Record<string, unknown>;
+      try { j = JSON.parse(body) as Record<string, unknown>; } catch { throw new Error('invalid response'); } // never echo body bytes
       if (j.status && j.status !== 'success') throw new Error(String(j.message ?? 'ip-api failure'));
       return {
         ip: String(j.query), country: j.country as string | undefined, timezone: j.timezone as string | undefined,

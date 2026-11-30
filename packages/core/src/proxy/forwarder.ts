@@ -10,6 +10,9 @@ export function isLoopbackHost(host: string): boolean {
   return false;
 }
 
+/** Upper bound for buffered handshake bytes (a hostile upstream must not grow memory unbounded). */
+const MAX_HANDSHAKE_BYTES = 64 * 1024;
+
 /** Buffered reader used for handshakes; release() hands leftover bytes back to the socket. */
 class Reader {
   private buf: Buffer = Buffer.alloc(0);
@@ -20,7 +23,11 @@ class Reader {
     s.on('error', this.onErr);
     s.on('close', this.onClose);
   }
-  private onData = (d: Buffer) => { this.buf = Buffer.concat([this.buf, d]); this.wake?.(); };
+  private onData = (d: Buffer) => {
+    this.buf = Buffer.concat([this.buf, d]);
+    if (this.buf.length > MAX_HANDSHAKE_BYTES) { this.err ??= new Error('upstream handshake too large'); this.s.destroy(); }
+    this.wake?.();
+  };
   private onErr = (e: Error) => { this.err = e; this.wake?.(); };
   private onClose = () => { this.err ??= new Error('upstream closed connection'); this.wake?.(); };
   private async until(pred: () => number): Promise<number> {
@@ -153,14 +160,18 @@ async function socks4(sock: net.Socket, p: ProxyConfig, host: string, port: numb
 export async function openTunnel(p: ProxyConfig, host: string, port: number, timeoutMs = 15000): Promise<net.Socket> {
   const sock = await connectUpstream(p, timeoutMs);
   sock.setTimeout(timeoutMs, () => sock.destroy(new Error('upstream handshake timeout')));
+  // Total deadline: a slow-drip upstream cannot keep the idle timeout alive forever.
+  const total = setTimeout(() => sock.destroy(new Error('upstream handshake deadline exceeded')), timeoutMs * 2);
   try {
     if (p.type === 'socks5') await socks5(sock, p, host, port);
     else if (p.type === 'socks4') await socks4(sock, p, host, port);
     else await httpConnect(sock, p, host, port);
   } catch (e) {
+    clearTimeout(total);
     sock.destroy();
     throw e;
   }
+  clearTimeout(total);
   sock.setTimeout(0);
   return sock;
 }
