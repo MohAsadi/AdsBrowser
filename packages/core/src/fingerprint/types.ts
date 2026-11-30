@@ -28,6 +28,8 @@ export interface ClientHints {
   architecture: 'x86' | 'arm';
   bitness: '64';
   model: '';
+  /** Always false on 64-bit Chrome; present for completeness (Sec-CH-UA-WoW64). */
+  wow64?: boolean;
   /** Ready-to-send header values. */
   secChUa: string;
   secChUaMobile: '?0';
@@ -46,6 +48,21 @@ export interface NoiseSeeds {
   audio: number;
   clientRects: number;
   speechVoices: number;
+}
+
+/** Descriptive WebGL capability profile (approximate real-hardware values; not applied by the stock engine). */
+export interface WebglProfile {
+  maxTextureSize: number;
+  maxCubeMapTextureSize: number;
+  maxRenderbufferSize: number;
+  maxViewportDims: [number, number];
+  maxVertexAttribs: number;
+  maxVertexUniformVectors: number;
+  maxFragmentUniformVectors: number;
+  maxVaryingVectors: number;
+  maxCombinedTextureImageUnits: number;
+  /** Supported extension counts (WebGL1 / WebGL2). */
+  extensions: { webgl1: number; webgl2: number };
 }
 
 export interface FullFingerprint extends FingerprintConfig {
@@ -75,13 +92,20 @@ export interface FullFingerprint extends FingerprintConfig {
   doNotTrack: boolean;
   /** Spoofed battery (null when mode is 'real'). */
   battery: { charging: boolean; level: number } | null;
+  /** WebGL capability descriptor of the preset (absent on legacy fingerprints). */
+  webgl?: WebglProfile;
+  /** speechSynthesis voice names of the preset's OS (absent on legacy fingerprints). */
+  speechVoices?: string[];
   /** When false, TLS ClientHello feature randomisation/spoofing is off. */
   tlsFeatures: boolean;
 }
 
 export interface GenerateOptions {
   seed: number;
-  os: FingerprintConfig['os'];
+  /** Constrains the preset choice when `preset` is not given. Required unless `preset` is given. */
+  os?: FingerprintConfig['os'];
+  /** Named hardware preset id (see presets.ts); overrides os selection. */
+  preset?: string;
   /** ISO country code, e.g. "DE". Drives default timezone/locale/geolocation. */
   region?: string;
   /** BCP-47 locale, e.g. "de-DE". Overrides the region's default locale. */

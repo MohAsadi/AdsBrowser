@@ -2,6 +2,8 @@
 export interface FingerprintConfig {
   seed: number;
   os: 'windows' | 'macos' | 'linux';
+  /** Named hardware preset (src/fingerprint/presets.ts). Absent on legacy profiles. */
+  preset?: string;
   userAgent?: string;
   screen?: { width: number; height: number };
   hardwareConcurrency?: number;

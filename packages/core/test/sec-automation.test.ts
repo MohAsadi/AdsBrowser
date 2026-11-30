@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { CdpTransport } from '../src/automation/cdp.js';
+import { WorldPage, wait } from './sync-fake.js';
 import { Synchronizer, parseSyncEvent, isSafeNavUrl } from '../src/automation/sync.js';
 import { runWorkflow, renderTemplate, type Workflow } from '../src/automation/workflow.js';
 import { runCookieRobot } from '../src/automation/robot.js';
@@ -28,52 +29,85 @@ class FakePage implements CdpTransport {
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
 
-describe('H1 sync binding hardening', () => {
+describe('H1 sync capture hardening (isolated-world poll, no binding)', () => {
   async function rig() {
-    const master = new FakePage(), follower = new FakePage();
-    const sync = new Synchronizer({ master: { id: 'm', page: master }, followers: [{ id: 'f', page: follower }] });
+    const master = new WorldPage(), follower = new FakePage();
+    const sync = new Synchronizer({ master: { id: 'm', page: master }, followers: [{ id: 'f', page: follower }], pollIntervalMs: 5 });
     await sync.start();
-    // 1 = our isolated world in MAIN; 2 = our world in a child frame; 3 = the page's MAIN world; 4 = a foreign isolated world in MAIN
-    const ctx = (id: number, frameId: string, kind: 'ours' | 'main' | 'foreign') => master.emit('Runtime.executionContextCreated', { context: { id, name: kind === 'ours' ? sync.worldName : kind === 'foreign' ? 'other' : '', auxData: { isDefault: kind === 'main', frameId, type: kind === 'main' ? 'default' : 'isolated' } } });
-    ctx(1, 'MAIN', 'ours'); ctx(2, 'CHILD', 'ours'); ctx(3, 'MAIN', 'main'); ctx(4, 'MAIN', 'foreign');
-    const call = (payload: unknown, executionContextId: number | undefined, name = sync.binding) =>
-      master.emit('Runtime.bindingCalled', { name, payload: typeof payload === 'string' ? payload : JSON.stringify(payload), executionContextId });
+    // `call` = an event captured by the in-world listeners, delivered by the next poll
+    const call = async (payload: unknown) => { master.pending.push(payload); await wait(40); await sync.idle(); };
     return { master, follower, sync, call };
   }
 
-  it('uses an unguessable per-session binding name', async () => {
+  it('uses an unguessable per-session hook/world name and no binding', async () => {
     const a = await rig(), b = await rig();
-    expect(a.sync.binding).not.toBe('__abxSync');
-    expect(a.sync.binding).not.toBe(b.sync.binding);
-    expect(a.master.calls('Runtime.addBinding')[0]!.params.name).toBe(a.sync.binding);
+    expect(a.sync.hook).not.toBe(b.sync.hook);
+    expect(a.sync.worldName).not.toBe(b.sync.worldName);
+    expect(a.master.calls('Runtime.addBinding')).toHaveLength(0);
+    expect(a.master.calls('Page.createIsolatedWorld')[0]!.params).toEqual({ frameId: 'MAIN', worldName: a.sync.worldName, grantUniveralAccess: false });
   });
 
-  it('drops binding calls from sub-frames, isolated worlds, and unknown contexts', async () => {
-    const { follower, sync, call } = await rig();
-    call({ t: 'text', text: 'child' }, 2);
-    call({ t: 'text', text: 'mainworld' }, 3);
-    call({ t: 'text', text: 'foreignworld' }, 4);
-    call({ t: 'text', text: 'unknown' }, 99);
-    call({ t: 'text', text: 'nocontext' }, undefined);
-    call({ t: 'text', text: 'wrongname' }, 1, '__abxSync');
-    await tick(); await sync.idle();
+  it('ignores binding calls / console events / context events entirely (no channel other than our drained world)', async () => {
+    const { master, follower, sync } = await rig();
+    master.emit('Runtime.bindingCalled', { name: sync.hook, payload: JSON.stringify({ t: 'text', text: 'forged' }), executionContextId: 1 });
+    master.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: JSON.stringify({ t: 'text', text: 'forged' }) }] });
+    master.emit('Runtime.executionContextCreated', { context: { id: 1, name: sync.worldName, auxData: { isDefault: false, type: 'isolated', frameId: 'MAIN' } } });
+    await wait(40); await sync.idle();
     expect(follower.calls('Input.insertText')).toHaveLength(0);
-    call({ t: 'text', text: 'ok' }, 1);
-    await tick(); await sync.idle();
-    expect(follower.calls('Input.insertText').map((c) => c.params.text)).toEqual(['ok']);
+    expect(master.handlers.has('Runtime.bindingCalled')).toBe(false);
   });
 
-  it('refuses non-http(s) navigate from the binding and from frame navigations', async () => {
+  it('only evaluates in the context id it created (never the main world) and drops malformed drains', async () => {
+    const { master, follower, sync, call } = await rig();
+    for (const c of master.calls('Runtime.evaluate')) expect(c.params.contextId).toBe(master.validCtx);
+    master.rawDrain = 'not json'; await wait(30);
+    master.rawDrain = JSON.stringify({ t: 'text', text: 'notarray' }); await wait(30);
+    master.rawDrain = JSON.stringify(['x'.repeat(300_000)]); await wait(30);
+    await call({ t: 'text', text: 'wrongschema', evil: 1, extra: true } as unknown);
+    await call({ t: 'evil' });
+    await sync.idle();
+    // schema-valid payload with unknown extra keys is cleaned, the rest dropped
+    expect(follower.calls('Input.insertText').map((c) => c.params.text)).toEqual(['wrongschema']);
+    await call({ t: 'text', text: 'ok' });
+    expect(follower.calls('Input.insertText').map((c) => c.params.text)).toEqual(['wrongschema', 'ok']);
+    for (const c of master.calls('Runtime.evaluate')) expect(typeof c.params.contextId).toBe('number');
+  });
+
+  it('stale context after navigation: world is re-created and capture keeps working', async () => {
+    const { master, follower, sync, call } = await rig();
+    expect(master.calls('Page.createIsolatedWorld')).toHaveLength(1);
+    master.validCtx = 999;                       // old context vanished (cross-process navigation) without frameNavigated
+    await wait(40);
+    expect(master.calls('Page.createIsolatedWorld').length).toBeGreaterThanOrEqual(2);
+    await call({ t: 'text', text: 'after-stale' });
+    expect(follower.calls('Input.insertText').map((c) => c.params.text)).toEqual(['after-stale']);
+    const n = master.calls('Page.createIsolatedWorld').length;
+    master.emit('Page.frameNavigated', { frame: { id: 'MAIN', url: 'https://ok.test/n' } });  // main-frame navigation re-creates immediately
+    await wait(20);
+    expect(master.calls('Page.createIsolatedWorld').length).toBe(n + 1);
+    await call({ t: 'text', text: 'after-nav' });
+    expect(follower.calls('Input.insertText').map((c) => c.params.text)).toEqual(['after-stale', 'after-nav']);
+    void sync;
+  });
+
+  it('refuses non-http(s) navigate from the drain and from frame navigations', async () => {
     const { master, follower, sync, call } = await rig();
     for (const url of ['file:///C:/Windows/win.ini', 'javascript:alert(1)', 'chrome://settings', 'data:text/html,x', 'view-source:https://a.test']) {
-      call({ t: 'navigate', url }, 1);
+      await call({ t: 'navigate', url });
       master.emit('Page.frameNavigated', { frame: { id: 'MAIN', url } });
     }
-    await tick(); await sync.idle();
+    await wait(30); await sync.idle();
     expect(follower.calls('Page.navigate')).toHaveLength(0);
-    call({ t: 'navigate', url: 'https://ok.test/a' }, 1);
-    await tick(); await sync.idle();
+    await call({ t: 'navigate', url: 'https://ok.test/a' });
     expect(follower.calls('Page.navigate').map((c) => c.params.url)).toEqual(['https://ok.test/a']);
+  });
+
+  it('never sends Runtime.enable / Console.enable / Debugger.enable / Log.enable / addBinding', async () => {
+    const { master, sync, call } = await rig();
+    await call({ t: 'text', text: 'x' });
+    await sync.stop();
+    const methods = new Set(master.sent.map((s) => s.method));
+    for (const m of ['Runtime.enable', 'Console.enable', 'Debugger.enable', 'Log.enable', 'Runtime.addBinding', 'Page.addScriptToEvaluateOnNewDocument']) expect(methods.has(m), m).toBe(false);
   });
 
   it('strict schema: allow-list, bounds, text cap', () => {

@@ -23,7 +23,7 @@ Legend: **Done** = wired into API/CLI/MCP/UI and tested · **Lib** = library onl
 |---|---|
 | Encrypted profile store, isolated data dirs, trash/restore/purge | Done. Records: AES-256-GCM per row, row id bound as AAD, **Argon2id** master KDF for new stores (legacy scrypt stores open and can be upgraded via `POST /v1/store/upgrade-kdf`). Browser data dirs are plaintext **unless the opt-in Vault is on** (next row) |
 | At-rest Vault for browser data (opt-in per profile or `ABX_VAULT=1`) | **Done, live-verified** on Chrome: the user-data-dir (cookies, localStorage, sessions) is sealed (chunked AES-256-GCM, tamper/reorder/truncation/wrong-profile detected) when the profile stops and decrypted into `<data>/run/<id>` on start; crash recovery re-seals leftovers; tampered file refuses to start. Plaintext deletion is best-effort overwrite (not guaranteed on SSDs) |
-| Fingerprint generator/validator/IP-match | Done in launcher (IP match opt-in: ABX_GEO_MATCH=1, calls ip-api.com). **Spoofing needs a patched engine**; fingerprint-chromium flags verified vs its README: it applies only seed/platform/timezone/languages/cores (not screen, memory, fonts, client hints, geo, WebRTC); GPU flags were removed upstream in Chrome 144 |
+| Fingerprint generator/validator/IP-match | Done in launcher (IP match is ON by default for proxied profiles, see "Geo-sync, kill-switch, engine pinning" below; opt out with ABX_GEO_MATCH=0). **Spoofing needs a patched engine**; fingerprint-chromium flags verified vs its README: it applies only seed/platform/timezone/languages/cores (not screen, memory, fonts, client hints, geo, WebRTC); GPU flags were removed upstream in Chrome 144 |
 | Proxy parse/check/assign, authenticated forwarder | Done (real-browser tested through forwarder) |
 | Proxy rotation scheduler / change-IP URL | **Done** (API `GET/POST/DELETE /rotations`, `POST /proxies/change-ip`; CLI `abx rotations …`, `abx proxies change-ip`; MCP `list_rotations`/`add_rotation`/`remove_rotation`/`change_ip`; UI Settings dialog). Per-profile or per-proxy (host:port) URL, optional interval 60..86400 s, runs in-process, persisted encrypted. **SSRF-guarded** (see below). Tested with fake clock + fake caller + real local HTTP; not exercised against a real provider |
 | localStorage import/export for a running profile | **Done** (API `GET/POST /profiles/:id/localstorage`, CLI `abx localstorage …`, MCP `export_local_storage` (full + `ABX_MCP_ALLOW_SECRETS=1`) / `import_local_storage` (full), UI "Storage" button). Navigates a tab to each origin; verified live on Chrome (round trip across origins) |
@@ -55,6 +55,18 @@ Every route keeps the loopback/Bearer/Host/Origin/rate-limit front door; proxy p
 ## Security hardening (independent review, all findings addressed)
 An independent read-only review found 3 high / 6 medium / 16 low issues; all were fixed with regression tests: sync master binding reachable from web content (now per-session random binding, main-frame-only, strict event schema), `file://` read through workflow variables (rendered URL re-validated, http(s) only), unbounded workflow loops (capped, abortable), masked proxy password replayed to another host, proxy-check SSRF, API-key brute force/min length/stderr-only secrets, MCP secret-export exposure (opt-in), CLI secrets via argv (file/env/stdin), launcher start/stop/purge races, forwarder leaks, row AAD, keyed audit chain with rotation, zip ADS/size limits. Residual (documented): any same-user local process can use the loopback proxy forwarder and CDP ports; browser-level data is plaintext unless the Vault is on.
 
+## Acceptance suite (`npm run acceptance`, `npm run acceptance:local`)
+`tests/acceptance.spec.ts` covers six criteria and writes screenshots + `tests/evidence/report.json` (see `tests/README.md`). Local run on stock Chrome: **16 pass, 0 fail, 10 skipped**. Skipped (not verified): stability/uniqueness/WebGL-vs-OS (need a patched engine via `ABX_ENGINE_PATH`), proxy/online checkers (`ABX_ACCEPT_PROXY`, `ABX_ACCEPT_ONLINE=1`), Selenium (`CHROMEDRIVER_PATH`), and a bridge-only `Runtime.enable` probe (insensitive on this Chrome; a CDP-traffic spy asserts it is never sent instead).
+
+### Design decisions worth knowing
+- **navigator.webdriver stays `false` (accessor present), not `undefined`.** Real non-automated Chrome returns `false` with the accessor on `Navigator.prototype`; deleting it is itself a detectable deviation and would need JS injection. No `--enable-automation`, no `AutomationControlled` switch.
+- **Runtime.enable:** our own bridge (launcher, workflows, robot, synchronizer) never sends it (enforced by a static test). Playwright/Puppeteer/Selenium call it themselves when attached; that cannot be prevented from here and is reported per client.
+- **Hardware presets** (21: Win10/11 NVIDIA/Intel/AMD, macOS M1-M3, Linux): UA, platform, client hints, ANGLE WebGL strings, screen/DPR, cores, memory, fonts, voices and battery are chosen together; the validator rejects mixed families. Needs a patched engine to be *applied* beyond what CDP emulation can do.
+- **Engine pinning:** each profile stores `engine.sha256/version`; launch verifies the binary and audits `engine.drift` (strict mode `ABX_ENGINE_STRICT=1` refuses, 409).
+- **Geo-sync is ON by default for proxied profiles** (`ABX_GEO_MATCH=0` to disable): the proxy's exit IP is sent to two third-party HTTPS lookup services through the proxy (cross-checked); a failed lookup refuses the launch (fail closed). Privacy trade-off, chosen deliberately.
+- **Network kill-switch:** WebRTC `disable_non_proxied_udp` is always forced with a proxy; no direct fallback; a monitor stops the profile after repeated upstream failures (`ABX_KILLSWITCH_INTERVAL_MS`, `ABX_KILLSWITCH_THRESHOLD`).
+- **Stock-engine emulation gaps** (listed in `emulationLimitations` on start): `deviceMemory`, `screen.avail*`, screen size inside cross-site iframes.
+
 ## What is NOT here (and why)
 - **A real engine.** Detection resistance comes from the engine (patched Chromium), not this shell. Candidates are in `SPEC.md`. Download and vet a binary yourself; the adapter's flag names are provisional until tested against it.
 - Cloud sync, teams/roles, billing, cloud phones, mobile apps, certifications (out of scope for a personal tool).
@@ -66,3 +78,21 @@ An independent read-only review found 3 high / 6 medium / 16 low issues; all wer
 Run with a real engine via `scripts/acceptance.md` checklist. Automated here: store encryption, API security, proxy forwarding, fingerprint coherence/uniqueness, CLI/MCP/UI behaviour. **Not yet verifiable without an engine:** stable hashes across restarts, public checkers (Pixelscan, CreepJS, BrowserScan, Iphey), `navigator.webdriver` leak check.
 
 Use only where multi-account or automation use is permitted by the services' terms.
+
+
+## Geo-sync, kill-switch, engine pinning
+
+**Geo-sync (default ON for proxied profiles; privacy trade-off).** Before launching a profile that has a proxy, the launcher looks up the
+proxy's exit IP THROUGH the proxy over HTTPS (ipwho.is, cross-checked with ipapi.co) and matches timezone (validated IANA id, DST aware),
+languages (country table merged with the profile's preferences), approximate geolocation and WebRTC IP. This sends the proxy exit IP to
+those third-party services, which is the trade-off chosen for consistent profiles. Opt out with `ABX_GEO_MATCH=0`. The lookup fails
+closed: if it fails (or the two providers disagree on country/timezone) the launch is refused (`geo_lookup_failed`) unless the profile or
+settings allow `geoFailOpen`; `ABX_GEO_TRUST_SINGLE=1` accepts one provider's answer on disagreement. Results are cached 10 minutes per proxy.
+
+**Network kill-switch.** With a proxy the browser only ever talks to a loopback forwarder (no direct fallback), WebRTC non-proxied UDP is
+always disabled, and a monitor probes the upstream every 15 s (`ABX_KILLSWITCH_INTERVAL_MS`); after 2 consecutive failures
+(`ABX_KILLSWITCH_THRESHOLD`) the profile is stopped and `killswitch.triggered` is audited. Chrome itself never proxies loopback addresses.
+
+**Engine pinning.** Each profile records the SHA-256 and version of the engine binary it was created with (legacy profiles are pinned on
+their first successful launch). On a mismatch the launcher audits `engine.drift` and returns `warnings` on the start result;
+`ABX_ENGINE_STRICT=1` refuses the launch (`engine_drift`) until the profile is deliberately re-pinned (`store.repinEngine`).

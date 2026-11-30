@@ -6,12 +6,12 @@ import type { FullFingerprint } from '../fingerprint/types.js';
  * Applies NATIVE DevTools-protocol overrides to every target (pages, same/cross-process iframes, dedicated/shared/service
  * workers) BEFORE page scripts run (Target.setAutoAttach + waitForDebuggerOnStart + runIfWaitingForDebugger):
  *   user agent + client hints (userAgentMetadata) + navigator.platform, Accept-Language/navigator.languages, locale,
- *   timezone, geolocation (+ permission grant), screen/viewport/DPR, navigator.hardwareConcurrency, touch off (desktop).
+ *   timezone, geolocation (+ permission grant), screen/viewport/DPR, navigator.hardwareConcurrency, touch off (desktop), real window bounds (outer = viewport + chrome, plausible screenX/Y).
  * WebRTC IP handling is a browser launch flag (see `webrtcPolicyArgs`), not a CDP command.
  *
  * WHAT THIS IS NOT. This is CONSISTENCY emulation, not detection resistance. It does NOT cover and must not be sold as:
  *   canvas / WebGL / audio / ClientRects noise, WebGL vendor+renderer (UNMASKED_*), installed fonts, deviceMemory,
- *   speech voices, media devices, battery, screen.availWidth/availHeight, window.outerWidth/Height, TLS/JA3/HTTP2
+ *   speech voices, media devices, battery, screen.availWidth/availHeight (screen is not applied to cross-site iframes), TLS/JA3/HTTP2
  *   fingerprints, `navigator.webdriver`-style automation tells, or Chrome's real version (the emulated UA major is
  *   cosmetic: real engine behaviour/feature set still identifies the true build). The CDP connection must stay open for the
  *   browser's lifetime: overrides are per-session and vanish when the session detaches.
@@ -29,6 +29,41 @@ export interface EmulationCommand {
 
 const ALL_SESSIONS: EmulationTargetType[] = ['page', 'iframe', 'worker', 'service_worker', 'shared_worker'];
 const FRAMES: EmulationTargetType[] = ['page', 'iframe'];
+
+/** Window chrome (tab strip + toolbar, borders) added around the emulated viewport, per OS family. */
+const WINDOW_CHROME: Record<string, { w: number; h: number }> = {
+  Win32: { w: 16, h: 87 },
+  MacIntel: { w: 0, h: 79 },
+  'Linux x86_64': { w: 0, h: 74 },
+};
+
+/**
+ * Pure: the real OS-window bounds that make `window.outerWidth/outerHeight/screenX/screenY` coherent with the emulated
+ * viewport (outer = viewport + plausible chrome, never above the emulated screen unless the viewport itself needs it, so
+ * outer >= inner always holds). Null when the profile has no screen/viewport.
+ */
+export function windowBoundsFor(fp: Pick<FullFingerprint, 'screen' | 'viewport' | 'platform'>): { left: number; top: number; width: number; height: number } | null {
+  if (!fp.screen || !fp.viewport) return null;
+  const chrome = WINDOW_CHROME[fp.platform] ?? { w: 0, h: 80 };
+  const width = Math.max(fp.viewport.width, Math.min(fp.screen.width, fp.viewport.width + chrome.w));
+  const height = Math.max(fp.viewport.height, Math.min(fp.screen.height, fp.viewport.height + chrome.h));
+  const left = Math.max(0, Math.floor((fp.screen.width - width) / 2));
+  const top = Math.max(0, Math.floor((fp.screen.height - height) / 3));
+  return { left, top, width, height };
+}
+
+/**
+ * Profile fields this layer CANNOT apply natively on a stock engine (no CDP method exists; JS injection is deliberately not used).
+ * Verified against the DevTools protocol of Chrome 158 (GET /json/protocol): Emulation has no deviceMemory / availScreen
+ * override (setNavigatorOverrides is platform-only and deprecated; addScreen/updateScreen are headless-only and do not
+ * feed Emulation.setDeviceMetricsOverride's screen), and setDeviceMetricsOverride must stay page-only (see below).
+ */
+export function emulationLimitations(fp: Partial<FullFingerprint>): string[] {
+  const l: string[] = [];
+  if (fp.deviceMemory !== undefined) l.push('deviceMemory');
+  if (fp.screen) l.push('availScreen', 'crossSiteIframeScreen');
+  return l;
+}
 
 /** Pure: the ordered list of CDP commands that make a stock browser report `fp`. Respects fp.modes === 'real'. */
 export function buildEmulationCommands(fp: FullFingerprint): EmulationCommand[] {
@@ -49,7 +84,7 @@ export function buildEmulationCommands(fp: FullFingerprint): EmulationCommand[] 
       model: ch.model,
       mobile: ch.mobile,
       bitness: ch.bitness,
-      wow64: false,
+      wow64: ch.wow64 === true,
     };
   }
   cmds.push({ method: 'Emulation.setUserAgentOverride', params: uaParams, types: ALL_SESSIONS });
@@ -127,6 +162,10 @@ export interface EmulationHandle {
   readonly targetsConfigured: number;
   /** Number of targets/commands that failed (and were closed/detached) so far, including during startup. */
   readonly failureCount: number;
+  /** Profile fields that cannot be applied natively on this engine (e.g. 'deviceMemory', 'availScreen'); see `emulationLimitations`. */
+  readonly limitations: string[];
+  /** Non-fatal problems setting the real window bounds (outerWidth/screenX coherence); the target is NOT closed for these. */
+  windowFailures: string[];
   /** True once the CDP connection dropped: emulation is gone for every target of this browser. */
   readonly isClosed: boolean;
   /** Resolves when the CDP connection drops (never rejects; never resolves if the client cannot report closure). */
@@ -164,6 +203,8 @@ const GONE = /session with given id not found|no session with given id|target cl
  */
 export async function applyEmulation(client: EmulationClient, fp: FullFingerprint, opts: EmulationOptions = {}): Promise<EmulationHandle> {
   const cmds = buildEmulationCommands(fp);
+  const winBounds = windowBoundsFor(fp);
+  const windowFailures: string[] = [];
   const failures: string[] = [];
   const inflight = new Set<Promise<void>>();
   const graceMs = opts.graceMs ?? 1500;
@@ -192,6 +233,19 @@ export async function applyEmulation(client: EmulationClient, fp: FullFingerprin
     if (!done) await client.send('Target.detachFromTarget', { sessionId }).catch(() => undefined);
   };
 
+  /** Real window geometry (browser-level commands; non-fatal: cosmetic coherence, not a privacy property). */
+  const setWindow = async (targetId: string, b: { left: number; top: number; width: number; height: number }) => {
+    try {
+      const w = await client.send<{ windowId?: number }>('Browser.getWindowForTarget', { targetId });
+      if (typeof w?.windowId !== 'number') return;
+      await client.send('Browser.setWindowBounds', { windowId: w.windowId, bounds: { windowState: 'normal' } }).catch(() => undefined);
+      await client.send('Browser.setWindowBounds', { windowId: w.windowId, bounds: b });
+    } catch (e) {
+      const m = String((e as Error)?.message);
+      if (!GONE.test(m)) windowFailures.push(`window:${m}`);
+    }
+  };
+
   /** Targets already configured through an auto-attached session. Later sessions on the same target (e.g. our own explicit attach)
    *  are skipped: they are not paused, would conflict ("Another locale override is already in effect") and must never fail the target. */
   const seen = new Set<string>();
@@ -215,6 +269,7 @@ export async function applyEmulation(client: EmulationClient, fp: FullFingerprin
         // nested targets (OOPIFs, dedicated workers) of this session must be configured before they run too
         job(`${type}:Target.setAutoAttach`, client.send('Target.setAutoAttach', AUTO_ATTACH, sessionId));
       }
+      if (type === 'page' && winBounds && ti?.targetId) jobs.push(setWindow(ti.targetId, winBounds).then(() => null, () => null));
       const all = Promise.all(jobs);
       let timer: ReturnType<typeof setTimeout> | undefined;
       const settled = await Promise.race([all.then(() => true), new Promise<boolean>((r) => { timer = setTimeout(() => r(false), graceMs); })]);
@@ -260,6 +315,8 @@ export async function applyEmulation(client: EmulationClient, fp: FullFingerprin
 
   return {
     failures,
+    limitations: emulationLimitations(fp),
+    windowFailures,
     get targetsConfigured() { return configured; },
     get failureCount() { return failureCount; },
     get isClosed() { return closedFlag; },

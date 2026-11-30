@@ -1,4 +1,6 @@
-import { FONTS, GPUS, REGIONS, SCREENS, memoryOptionsForCores } from './data.js';
+import { GPUS, REGIONS, memoryOptionsForCores } from './data.js';
+import { getPreset, pickPreset, presetFonts } from './presets.js';
+import type { HardwarePreset } from './presets.js';
 import type { OS } from './data.js';
 import { Rng } from './prng.js';
 import type { ClientHints, FullFingerprint, GenerateOptions } from './types.js';
@@ -44,6 +46,7 @@ export function buildClientHints(os: OS, chromeMajor: number, fullVersion: strin
     architecture: arm ? 'arm' : 'x86',
     bitness: '64',
     model: '',
+    wow64: false,
     secChUa: brands.map((b) => `"${b.brand}";v="${b.version}"`).join(', '),
     secChUaMobile: '?0',
     secChUaPlatform: `"${platform}"`,
@@ -59,19 +62,29 @@ function languagesFor(locale: string): string[] {
 }
 
 export function generateFingerprint(opts: GenerateOptions): FullFingerprint {
-  const { seed, os } = opts;
-  if (!(os in GPUS)) throw new Error(`unknown os: ${String(os)}`);
+  if (opts.os !== undefined && !(opts.os in GPUS)) throw new Error(`unknown os: ${String(opts.os)}`);
   const chromeMajor = opts.chromeMajor ?? DEFAULT_CHROME_MAJOR;
-  const rng = new Rng(seed);
+  const rng = new Rng(opts.seed);
+  const seed = opts.seed;
 
-  // --- hardware: GPU first, cores follow GPU, memory follows cores ---
-  const gpuEntry = rng.pick(GPUS[os]);
-  const hardwareConcurrency = rng.pick(gpuEntry.cores);
-  const deviceMemory = rng.pick(memoryOptionsForCores(hardwareConcurrency));
-  const isAppleSilicon = os === 'macos' && /Apple M\d/.test(gpuEntry.renderer);
+  // --- hardware preset: one coherent machine (os, UA/CH platform, GPU/WebGL, cores, screens, fonts, voices, battery) ---
+  let preset: HardwarePreset;
+  if (opts.preset !== undefined) {
+    const p = getPreset(opts.preset);
+    if (!p) throw new Error(`unknown preset: ${String(opts.preset)}`);
+    if (opts.os !== undefined && p.os !== opts.os) throw new Error(`preset ${p.id} is for ${p.os}, not ${opts.os}`);
+    preset = p;
+    rng.next(); // keep the random stream aligned with the seed-selected path
+  } else {
+    preset = pickPreset(rng.next(), opts.os);
+  }
+  const os: OS = preset.os;
+  const hardwareConcurrency = rng.pick(preset.cores);
+  const memChoices = preset.memory.filter((m) => memoryOptionsForCores(hardwareConcurrency).includes(m));
+  const deviceMemory = rng.pick(memChoices.length ? memChoices : preset.memory);
 
   // --- screen / viewport ---
-  const scr = rng.pick(SCREENS[os]);
+  const scr = rng.pick(preset.screens);
   const availH = scr.height - scr.osChrome;
   const viewport = {
     width: scr.width - (rng.chance(0.6) ? 0 : rng.int(0, 8) * 10),
@@ -89,30 +102,42 @@ export function generateFingerprint(opts: GenerateOptions): FullFingerprint {
     accuracy: rng.int(20, 120),
   };
 
-  // --- fonts ---
-  const fontDb = FONTS[os];
+  // --- fonts / voices (OS- and OS-version-specific) ---
+  const fontDb = presetFonts(preset);
   const fonts = [...fontDb.base, ...rng.subset(fontDb.optional, 0.5)];
+  const speechVoices = [...preset.voices.slice(0, 3), ...rng.subset(preset.voices.slice(3), 0.6)];
 
   // --- versions ---
   const fullVersion = `${chromeMajor}.0.${rng.int(7000, 7499)}.${rng.int(20, 199)}`;
-  const platformVersion = os === 'windows' ? rng.pick(['10.0.0', '15.0.0', '19.0.0']) : os === 'macos' ? rng.pick(['13.6.0', '14.5.0', '15.1.0']) : rng.pick(['5.15.0', '6.5.0', '6.8.0']);
+  const platformVersion = rng.pick(preset.platformVersions);
+
+  const noiseSeeds = { canvas: rng.u32(), webgl: rng.u32(), audio: rng.u32(), clientRects: rng.u32(), speechVoices: rng.u32() };
+  const mediaDevices = {
+    audioInputs: rng.int(...preset.media.audioIn),
+    audioOutputs: rng.int(...preset.media.audioOut),
+    videoInputs: rng.int(...preset.media.video),
+  };
+  const doNotTrack = rng.chance(0.2);
+  // Laptops report a discharging/charging battery; desktops report the no-battery default (charging, level 1).
+  const battery = preset.formFactor === 'laptop' ? { charging: rng.chance(0.5), level: round(rng.float(0.3, 1), 2) } : { charging: true, level: 1 };
 
   return {
     seed,
     os,
+    preset: preset.id,
     userAgent: buildUserAgent(os, chromeMajor),
     screen: { width: scr.width, height: scr.height },
     hardwareConcurrency,
     deviceMemory,
-    gpu: { vendor: gpuEntry.vendor, renderer: gpuEntry.renderer },
+    gpu: { vendor: preset.gpu.vendor, renderer: preset.gpu.renderer },
     timezone,
     languages: languagesFor(locale),
     geolocation,
     webrtc: 'masked',
 
     chromeMajor,
-    platform: platformFor(os),
-    clientHints: buildClientHints(os, chromeMajor, fullVersion, isAppleSilicon, platformVersion),
+    platform: preset.platform,
+    clientHints: buildClientHints(os, chromeMajor, fullVersion, preset.architecture === 'arm', platformVersion),
     viewport,
     availScreen: { width: scr.width, height: availH },
     colorDepth: 24,
@@ -130,14 +155,16 @@ export function generateFingerprint(opts: GenerateOptions): FullFingerprint {
       timezone: 'masked',
       geolocation: 'masked',
       languages: 'masked',
-      battery: os === 'macos' ? 'masked' : 'real',
+      battery: 'masked',
     },
-    noiseSeeds: { canvas: rng.u32(), webgl: rng.u32(), audio: rng.u32(), clientRects: rng.u32(), speechVoices: rng.u32() },
-    mediaDevices: { audioInputs: rng.int(1, 2), audioOutputs: rng.int(1, 3), videoInputs: rng.int(1, 2) },
+    noiseSeeds,
+    mediaDevices,
     portScanProtection: true,
-    doNotTrack: rng.chance(0.2),
-    battery: os === 'macos' ? { charging: rng.chance(0.5), level: round(rng.float(0.3, 1), 2) } : null,
+    doNotTrack,
+    battery,
     tlsFeatures: true,
+    webgl: structuredClone(preset.webgl),
+    speechVoices,
   };
 }
 

@@ -32,7 +32,18 @@ export interface ProfileData {
   extensions?: string[];
   /** Quick/disposable profile: wiped and purged when it stops, unless saved with saveAsRegular(). */
   ephemeral?: boolean;
+  /**
+   * Engine pin: fingerprint of the browser binary the profile was created with. Set by the store (never from callers) on create,
+   * lazily on first successful launch for legacy profiles, or by repinEngine(). The Launcher compares it before every start.
+   */
+  engine?: EnginePin;
+  /** Let this profile launch when the exit-IP geo lookup fails (default false: fail closed). */
+  geoFailOpen?: boolean;
 }
+
+export interface EnginePin { sha256: string; version: string; id: string; pinnedAt: number }
+export interface EngineFingerprint { sha256: string; version: string; id: string }
+export type EngineInfoProvider = () => Promise<EngineFingerprint | undefined> | EngineFingerprint | undefined;
 
 /** What callers see. The password hash itself never leaves the store; only `passwordProtected`. */
 export interface Profile extends ProfileData { id: string; createdAt: number; deletedAt?: number; passwordProtected?: boolean }
@@ -53,6 +64,11 @@ export interface ProfileStoreOptions {
   kdf?: 'argon2id' | 'scrypt';
   /** Called by purge() (incl. the trash sweep) after the row + data dir are gone, e.g. to delete the profile's sealed vault file. Errors are audited, never thrown. */
   onPurge?: (id: string) => void | Promise<void>;
+  /**
+   * Current engine fingerprint, recorded as the profile's engine pin on create(). A synchronous provider pins immediately;
+   * an async one pins right after create() returns (the pin is then visible on the next get()). See setEngineInfoProvider.
+   */
+  engineInfo?: EngineInfoProvider;
 }
 
 /** @internal state handed to the constructor by ProfileStore.open(). */
@@ -73,6 +89,7 @@ export class ProfileStore {
   private readonly audit?: AuditSink;
   private readonly statuses?: StatusStore;
   private onPurge?: (id: string) => void | Promise<void>;
+  private engineInfo?: EngineInfoProvider;
   /** Master key the purpose subkeys were originally derived from (see deriveSubKey); undefined = the master key itself. */
   private subBase?: Buffer;
 
@@ -81,6 +98,7 @@ export class ProfileStore {
     this.audit = opts.audit;
     this.statuses = opts.statuses;
     this.onPurge = opts.onPurge;
+    this.engineInfo = opts.engineInfo;
     if (pre) { this.db = pre.db; this.key = pre.key; this.afterKeyVerified(); return; }
     this.db = ProfileStore.openDb(root);
     if (ProfileStore.meta(this.db, 'kdf')) { this.db.close(); throw new KdfMismatchError(); }
@@ -123,6 +141,9 @@ export class ProfileStore {
 
   /** Called by purge()/trash sweep. Wire to vault.forget(id) so the sealed file dies with the profile. */
   setOnPurge(fn: ((id: string) => void | Promise<void>) | undefined): void { this.onPurge = fn; }
+
+  /** Provider of the CURRENT engine fingerprint (see ProfileStoreOptions.engineInfo). */
+  setEngineInfoProvider(fn: EngineInfoProvider | undefined): void { this.engineInfo = fn; }
 
   private static openDb(root: string): DB {
     mkdirSync(root, { recursive: true });
@@ -250,12 +271,23 @@ export class ProfileStore {
 
   create(data: ProfileData): Profile {
     // `lock` can only be set through setPassword(); never accept it from callers.
-    const { lock: _l, passwordProtected: _p, ...clean } = data as StoredData & { passwordProtected?: boolean };
+    // `engine` is likewise store-controlled (a caller cannot forge or pre-seed a pin).
+    const { lock: _l, passwordProtected: _p, engine: _e, ...clean } = data as StoredData & { passwordProtected?: boolean };
     this.validate(clean);
-    const p: Profile = { ...clean, id: randomUUID(), createdAt: Date.now() };
+    const now = Date.now();
+    let pin: EngineFingerprint | undefined | Promise<EngineFingerprint | undefined>;
+    try { pin = this.engineInfo?.(); } catch { pin = undefined; }
+    const sync = pin && typeof (pin as Promise<unknown>).then !== 'function' ? (pin as EngineFingerprint) : undefined;
+    if (sync) (clean as ProfileData).engine = { sha256: sync.sha256, version: sync.version, id: sync.id, pinnedAt: now };
+    const p: Profile = { ...clean, id: randomUUID(), createdAt: now };
     this.db.prepare('INSERT INTO profiles VALUES (?,?,?,?)').run(p.id, p.createdAt, null, encryptAad(this.key, JSON.stringify(clean), p.id));
     mkdirSync(this.userDataDir(p.id), { recursive: true });
     this.audit?.record(clean.ephemeral ? 'profile.create_quick' : 'profile.create', { profileId: p.id, name: clean.name });
+    if (sync) this.audit?.record('engine.pinned', { profileId: p.id, sha256: sync.sha256, version: sync.version, engine: sync.id, source: 'create' });
+    else if (pin) {
+      // Async provider: pin as soon as it resolves (never blocks or fails create()).
+      void Promise.resolve(pin).then((i) => { if (i) this.pinEngineIfUnset(p.id, i, 'create'); }).catch(() => undefined);
+    }
     return p;
   }
 
@@ -314,11 +346,44 @@ export class ProfileStore {
 
   update(id: string, patch: Partial<ProfileData>): Profile {
     // Neither the password lock nor the ephemeral flag may be changed through a generic patch.
-    const { lock: _l, passwordProtected: _p, ephemeral: _e, id: _i, createdAt: _c, deletedAt: _d, ...clean } =
+    const { lock: _l, passwordProtected: _p, ephemeral: _e, engine: _en, id: _i, createdAt: _c, deletedAt: _d, ...clean } =
       patch as Partial<ProfileData> & { lock?: unknown; passwordProtected?: unknown; id?: unknown; createdAt?: unknown; deletedAt?: unknown };
     this.validate(clean);
     const next = this.rawUpdate(id, (d) => ({ ...d, ...clean }));
     this.audit?.record('profile.update', { profileId: id, fields: Object.keys(clean) });
+    return next;
+  }
+
+  // ---- engine pinning ----
+
+  /**
+   * Record `info` as the profile's engine pin unless it already has one. Returns true when it pinned. Used for lazy pinning of
+   * legacy profiles on their first successful launch. Never throws for a missing/trashed profile (returns false).
+   */
+  pinEngineIfUnset(id: string, info: EngineFingerprint, source: 'create' | 'lazy' = 'lazy'): boolean {
+    let did = false;
+    try {
+      this.rawUpdate(id, (d) => {
+        if (d.engine) return d;
+        did = true;
+        return { ...d, engine: { sha256: info.sha256, version: info.version, id: info.id, pinnedAt: Date.now() } };
+      });
+    } catch { return false; }
+    if (did) this.audit?.record('engine.pinned', { profileId: id, sha256: info.sha256, version: info.version, engine: info.id, source });
+    return did;
+  }
+
+  /** Deliberate engine upgrade: re-pin the profile to the CURRENT engine (from the configured provider). */
+  async repinEngine(id: string): Promise<Profile> {
+    const cur = this.readStored(id);
+    if (!cur) throw new Error('No such profile');
+    if (!this.engineInfo) throw new Error('No engine info provider configured');
+    const info = await this.engineInfo();
+    if (!info) throw new Error('Browser engine is not installed');
+    const next = this.rawUpdate(id, (d) => ({ ...d, engine: { sha256: info.sha256, version: info.version, id: info.id, pinnedAt: Date.now() } }));
+    this.audit?.record('engine.repinned', {
+      profileId: id, expectedSha256: cur.engine?.sha256, sha256: info.sha256, previousVersion: cur.engine?.version, version: info.version, engine: info.id,
+    });
     return next;
   }
 

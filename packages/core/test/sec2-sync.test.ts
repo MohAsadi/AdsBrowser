@@ -1,88 +1,92 @@
 /**
  * Second security review, finding M5: a hostile page in the MASTER profile must not be able to forge Synchronizer events.
- * Capture lives in an ISOLATED WORLD; the binding exists only there; bindingCalled is accepted only from that world.
+ * Capture lives in an ISOLATED WORLD (Page.createIsolatedWorld) that page code cannot reach; the Node side polls its queue with
+ * Runtime.evaluate({contextId}). There is no binding, no Runtime.enable and no context events to trust.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { CdpTransport } from '../src/automation/cdp.js';
-import { Synchronizer, captureScript } from '../src/automation/sync.js';
+import { Synchronizer, captureScript, drainExpression } from '../src/automation/sync.js';
 import { browserBin, ev, goto, html, openPage, site, startStack, until, type PageHandle, type Site, type Stack } from './live-support.js';
-
-class FakePage implements CdpTransport {
-  sent: Array<{ method: string; params: any }> = [];
-  handlers = new Map<string, Array<(p: any) => void>>();
-  async send(method: string, params: any = {}): Promise<any> {
-    this.sent.push({ method, params });
-    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'MAIN' } } };
-    if (method === 'Page.createIsolatedWorld') return { executionContextId: 7 };
-    return {};
-  }
-  on(ev: string, h: (p: any) => void) { const a = this.handlers.get(ev) ?? []; a.push(h); this.handlers.set(ev, a); return () => { this.handlers.set(ev, (this.handlers.get(ev) ?? []).filter((x) => x !== h)); }; }
-  emit(ev: string, p: any) { for (const h of [...(this.handlers.get(ev) ?? [])]) h(p); }
-  calls(m: string) { return this.sent.filter((s) => s.method === m); }
-}
-const tick = () => new Promise((r) => setTimeout(r, 5));
+import { WorldPage as FakePage, wait } from './sync-fake.js';
 
 describe('M5 sync isolated world (unit, fake CDP)', () => {
-  async function rig() {
+  async function rig(pollIntervalMs = 5) {
     const master = new FakePage(), follower = new FakePage();
-    const sync = new Synchronizer({ master: { id: 'm', page: master }, followers: [{ id: 'f', page: follower }] });
+    const sync = new Synchronizer({ master: { id: 'm', page: master }, followers: [{ id: 'f', page: follower }], pollIntervalMs });
     await sync.start();
-    const ctx = (id: number, o: { name?: string; frameId?: string; main?: boolean; type?: string }) => master.emit('Runtime.executionContextCreated', { context: { id, name: o.name ?? '', auxData: { isDefault: !!o.main, frameId: o.frameId ?? 'MAIN', type: o.type ?? (o.main ? 'default' : 'isolated') } } });
-    const call = (payload: unknown, executionContextId: number | undefined, name = sync.binding) => master.emit('Runtime.bindingCalled', { name, payload: JSON.stringify(payload), executionContextId });
-    return { master, follower, sync, ctx, call };
+    const call = async (payload: unknown) => { master.pending.push(payload); await wait(40); await sync.idle(); };
+    return { master, follower, sync, call };
   }
 
-  it('uses no main-world binding: addBinding is scoped to the isolated world, script is installed there', async () => {
+  it('creates a per-session isolated world and installs the script ONLY there (never the main world)', async () => {
     const { master, sync } = await rig();
-    expect(master.calls('Runtime.addBinding')[0]!.params).toEqual({ name: sync.binding, executionContextName: sync.worldName });
-    expect(master.calls('Page.addScriptToEvaluateOnNewDocument')[0]!.params.worldName).toBe(sync.worldName);
-    expect(master.calls('Page.createIsolatedWorld')[0]!.params).toEqual({ frameId: 'MAIN', worldName: sync.worldName });
+    expect(master.calls('Page.createIsolatedWorld')[0]!.params).toEqual({ frameId: 'MAIN', worldName: sync.worldName, grantUniveralAccess: false });
+    expect(sync.worldName).toMatch(/^__abxw_[0-9a-f]{24}$/);
     const evals = master.calls('Runtime.evaluate');
-    expect(evals).toHaveLength(1);
-    expect(evals[0]!.params.contextId).toBe(7); // never evaluated in the main world (no contextId would mean main world)
-    // the page-facing source never resolves builtins at event time
-    const src = captureScript(sync.binding);
+    expect(evals.length).toBeGreaterThanOrEqual(1);
+    for (const e of evals) expect(e.params.contextId).toBe(master.validCtx); // no contextId would mean the page's main world
+    expect(master.installed).toBe(1);
+    // the page-facing source never resolves builtins at event time and has no binding call
+    const src = captureScript(sync.hook);
     expect(src).toContain('JSON.stringify.bind(JSON)');
     expect(src).not.toMatch(/\bfn\(JSON\.stringify/);
+    expect(drainExpression(sync.hook)).toContain(sync.hook);
   });
 
-  it('accepts bindingCalled only from our isolated world of the main frame', async () => {
-    const { follower, sync, ctx, call } = await rig();
-    ctx(1, { main: true });                                      // page's main world
-    ctx(2, { name: sync.worldName, frameId: 'MAIN' });           // ours, main frame
-    ctx(3, { name: sync.worldName, frameId: 'CHILD' });          // ours, sub frame
-    ctx(4, { name: 'other-extension-world', frameId: 'MAIN' });  // foreign isolated world
-    ctx(5, { name: sync.worldName, frameId: 'MAIN', type: 'worker' }); // right name but not isolated
-    for (const id of [1, 3, 4, 5, 99, undefined]) call({ t: 'navigate', url: 'https://evil.test/' }, id as number | undefined);
-    call({ t: 'text', text: 'wrongname' }, 2, '__abxSync');
-    await tick(); await sync.idle();
-    expect(follower.calls('Page.navigate')).toHaveLength(0);
+  it('events come only from the drained isolated world: forged binding/console/context events do nothing', async () => {
+    const { master, follower, sync, call } = await rig();
+    master.emit('Runtime.bindingCalled', { name: sync.hook, payload: JSON.stringify({ t: 'navigate', url: 'https://evil.test/' }), executionContextId: 7 });
+    master.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: '{"t":"text","text":"x"}' }] });
+    await wait(40); await sync.idle();
     expect(follower.calls('Input.insertText')).toHaveLength(0);
-    call({ t: 'text', text: 'ok' }, 2);
-    await tick(); await sync.idle();
+    expect(follower.calls('Page.navigate')).toHaveLength(0);
+    await call({ t: 'text', text: 'ok' });
     expect(follower.calls('Input.insertText').map((c) => c.params.text)).toEqual(['ok']);
   });
 
-  it('context destroyed/cleared removes trust', async () => {
-    const { master, follower, sync, ctx, call } = await rig();
-    ctx(2, { name: sync.worldName });
-    call({ t: 'text', text: 'a' }, 2);
-    await tick(); await sync.idle();
-    expect(follower.calls('Input.insertText')).toHaveLength(1);
-    master.emit('Runtime.executionContextDestroyed', { executionContextId: 2 });
-    call({ t: 'text', text: 'b' }, 2);
-    ctx(3, { name: sync.worldName });
-    master.emit('Runtime.executionContextsCleared', {});
-    call({ t: 'text', text: 'c' }, 3);
-    await tick(); await sync.idle();
-    expect(follower.calls('Input.insertText')).toHaveLength(1);
+  it('stale context -> world re-created; main-frame navigation re-creates the world immediately', async () => {
+    const { master, follower, call } = await rig();
+    const n0 = master.calls('Page.createIsolatedWorld').length;
+    master.validCtx = 12345; // context vanished
+    await wait(40);
+    expect(master.calls('Page.createIsolatedWorld').length).toBeGreaterThan(n0);
+    await call({ t: 'text', text: 'a' });
+    const n1 = master.calls('Page.createIsolatedWorld').length;
+    master.emit('Page.frameNavigated', { frame: { id: 'MAIN', url: 'https://x.test/p' } });
+    await wait(15);
+    expect(master.calls('Page.createIsolatedWorld').length).toBe(n1 + 1);
+    master.emit('Page.frameNavigated', { frame: { id: 'SUB', parentId: 'MAIN', url: 'https://x.test/frame' } }); // sub-frame: no new world
+    await wait(15);
+    expect(master.calls('Page.createIsolatedWorld').length).toBe(n1 + 1);
+    await call({ t: 'text', text: 'b' });
+    expect(follower.calls('Input.insertText').map((c) => c.params.text)).toEqual(['a', 'b']);
+  });
+
+  it('poll interval option is honoured (default 150 ms) and stop() halts polling and disposes the hook', async () => {
+    const slow = await rig(150);
+    const fast = await rig(5);
+    await wait(80);
+    expect(fast.master.drains()).toBeGreaterThan(slow.master.drains() + 3);
+    await fast.sync.stop();
+    const n = fast.master.drains();
+    await wait(40);
+    expect(fast.master.drains()).toBe(n);
+    expect(fast.master.sent.some((s) => s.method === 'Runtime.evaluate' && String(s.params.expression).includes('dispose'))).toBe(true);
+    await slow.sync.stop();
+  });
+
+  it('pause drops drained events, resume continues', async () => {
+    const { follower, sync, call } = await rig();
+    sync.pause();
+    await call({ t: 'text', text: 'dropped' });
+    expect(follower.calls('Input.insertText')).toHaveLength(0);
+    sync.resume();
+    await call({ t: 'text', text: 'kept' });
+    expect(follower.calls('Input.insertText').map((c) => c.params.text)).toEqual(['kept']);
   });
 
   it('navigate is replayed with the URL normalised through the WHATWG parser', async () => {
-    const { follower, sync, ctx, call } = await rig();
-    ctx(2, { name: sync.worldName });
-    call({ t: 'navigate', url: 'https://EXAMPLE.test:443/a b?x=1' }, 2);
-    await tick(); await sync.idle();
+    const { follower, call } = await rig();
+    await call({ t: 'navigate', url: 'https://EXAMPLE.test:443/a b?x=1' });
     expect(follower.calls('Page.navigate').map((c) => c.params.url)).toEqual(['https://example.test/a%20b?x=1']);
   });
 });

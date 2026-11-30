@@ -1,10 +1,12 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
+import http from 'node:http';
 import { execFile } from 'node:child_process';
 import type { EngineAdapter, ProxyConfig } from '../engine/adapter.js';
 import { generateFingerprint, validateFingerprint, matchToIp } from '../fingerprint/index.js';
 import type { FullFingerprint, IpInfo } from '../fingerprint/index.js';
-import { LocalForwarder } from '../proxy/index.js';
+import { LocalForwarder, probeUpstream, canonicalTimezone, utcOffsetMinutes } from '../proxy/index.js';
+import { EnginePinner, binaryBasename, type EngineInfo } from './enginePin.js';
 import type { ProfileStore, ProfileData, Profile } from '../store/profileStore.js';
 import type { AuditSink } from '../features/audit.js';
 import type { ExtensionResolver } from '../features/extensions.js';
@@ -34,15 +36,50 @@ export interface LauncherOptions {
    * has `capabilities.cdpEmulation === true`; set false to opt out. Consistency only - NOT detection resistance (see engine/cdpEmulation.ts).
    */
   emulation?: boolean;
-  ipLookup?: (proxy: ProxyConfig) => Promise<IpInfo | undefined>;
+  /**
+   * Exit-IP lookup, run THROUGH the profile's proxy before launch (main.ts wires proxy/geo.ts createGeoLookup unless ABX_GEO_MATCH=0).
+   * FAIL CLOSED: for a proxied profile, a throw or undefined result refuses the launch ('geo_lookup_failed') unless geoFailOpen allows it.
+   * May return extra fields (utcOffsetMinutes, sources, singleSource, cached) which are reported/audited.
+   */
+  ipLookup?: (proxy: ProxyConfig, o?: { preferredLanguages?: string[] }) => Promise<(IpInfo & Partial<GeoReport>) | undefined>;
+  /** Settings-level 'geoFailOpen' (boolean, or a getter so a runtime setting can be read at each start). Default false. A profile's own geoFailOpen=true also allows it. */
+  geoFailOpen?: boolean | (() => boolean);
+  /** Engine pinner (hash + version of the located binary). Default: built from `adapter`. Share one with the store's provider. */
+  enginePinner?: EnginePinner;
+  /** Refuse to launch when the engine binary's SHA-256 differs from the profile's pin. Default: env ABX_ENGINE_STRICT=1. */
+  strictEngine?: boolean;
+  /**
+   * Network kill-switch for proxied profiles. Probes the upstream every `intervalMs` (default 15000); after `threshold` (default 2)
+   * consecutive failures the profile is STOPPED (audit 'killswitch.triggered'). `false` disables it. Without `target` the probe is a
+   * TCP/TLS (+SOCKS5 greeting) liveness check of the upstream itself; with `target` it is a CONNECT to host:port THROUGH the
+   * local forwarder (tests the whole path; contacts that host). `probe` replaces both.
+   */
+  killSwitch?: false | {
+    intervalMs?: number; threshold?: number; probeTimeoutMs?: number;
+    target?: { host: string; port: number };
+    probe?: (upstream: ProxyConfig, forwarderPort: number) => Promise<void>;
+  };
   /** Optional at-rest vault: profile data dirs are decrypted on start and re-sealed on stop. */
   vault?: Vault;
 }
 
-export interface RunningInfo { profileId: string; pid: number; port: number; wsEndpoint: string; startedAt: number }
+export interface GeoReport { country: string; timezone: string; utcOffsetMinutes: number; sources?: string[]; singleSource?: boolean; cached?: boolean }
+
+/** Structured, non-fatal launch warning (also written to the audit log where applicable). */
+export interface LaunchWarning { code: 'engine_drift' | 'engine_unverified' | 'geo_fail_open' | 'webrtc_forced'; message: string; [k: string]: unknown }
+
+export interface RunningInfo {
+  profileId: string; pid: number; port: number; wsEndpoint: string; startedAt: number;
+  /** Present (non-empty) only when something deserves attention: engine drift, geo fail-open, WebRTC forced. */
+  warnings?: LaunchWarning[];
+  /** Exit geo the profile was matched to (proxied profiles with a lookup). */
+  geo?: GeoReport;
+  /** Profile fields the CDP emulation layer could NOT apply on this engine (e.g. deviceMemory, availScreen). Absent without emulation. */
+  emulationLimitations?: string[];
+}
 
 export class LauncherError extends Error {
-  constructor(readonly code: 'not_found' | 'already_running' | 'trashed' | 'no_engine' | 'start_failed' | 'locked', msg: string) {
+  constructor(readonly code: 'not_found' | 'already_running' | 'trashed' | 'no_engine' | 'start_failed' | 'locked' | 'engine_drift' | 'geo_lookup_failed', msg: string) {
     super(msg);
   }
 }
@@ -53,6 +90,9 @@ interface Entry {
   /** Emulation reported a failure for some target (that target was closed: fail closed). */
   degraded?: boolean;
   forwarder?: LocalForwarder; cdp?: CdpClient; emu?: EmulationHandle; child: ChildProcess; info?: RunningInfo;
+  /** Kill-switch monitor timer (proxied profiles). */
+  monitor?: ReturnType<typeof setInterval>;
+  killTriggered?: boolean;
   exited: boolean; exitWaiters: Array<() => void>;
   /** doStart has begun executing (false while merely queued behind oneByOne). */
   begun?: boolean;
@@ -112,13 +152,27 @@ async function isDescendant(pid: number, ancestor: number): Promise<boolean> {
   return false;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** HTTP CONNECT host:port through the local forwarder (200 = the whole upstream path works). */
+function connectViaForwarder(fport: number, target: { host: string; port: number }, timeoutMs: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: fport, method: 'CONNECT', path: `${target.host}:${target.port}`, timeout: timeoutMs });
+    req.once('connect', (res, sock) => { sock.destroy(); res.statusCode === 200 ? resolve() : reject(new Error(`CONNECT ${res.statusCode}`)); });
+    req.once('response', (res) => { res.resume(); reject(new Error(`CONNECT ${res.statusCode}`)); });
+    req.once('timeout', () => req.destroy(new Error('probe timeout')));
+    req.once('error', reject);
+    req.end();
+  });
+}
 
 export class Launcher {
   private entries = new Map<string, Entry>();
   private chain: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly opts: LauncherOptions) {}
+  private readonly pinner: EnginePinner;
+
+  constructor(private readonly opts: LauncherOptions) { this.pinner = opts.enginePinner ?? new EnginePinner(opts.adapter); }
 
   get engineId() { return this.opts.adapter.id; }
 
@@ -183,6 +237,9 @@ export class Launcher {
     const binary = await this.opts.adapter.locate();
     this.checkCancelled(entry);
     if (!binary) throw new LauncherError('no_engine', 'Browser engine is not installed');
+    const warnings: LaunchWarning[] = [];
+    const engine = await this.verifyEngine(profileId, profile, binary, warnings);
+    this.checkCancelled(entry);
     const port = await freePort();
     this.checkCancelled(entry);
     // The port must be silent before we spawn: anything already answering on it is not our browser.
@@ -192,20 +249,40 @@ export class Launcher {
     // Fingerprint: expand the stored {seed, os} into a full coherent fingerprint, apply explicit
     // overrides, validate, and (if an IP lookup is configured) match tz/lang/geo/WebRTC to the exit IP.
     const stored = profile.fingerprint as unknown as Record<string, unknown>;
-    let fp = { ...generateFingerprint({ seed: profile.fingerprint.seed, os: profile.fingerprint.os }) } as FullFingerprint;
+    let fp = { ...generateFingerprint({ seed: profile.fingerprint.seed, os: profile.fingerprint.os, ...(profile.fingerprint.preset ? { preset: profile.fingerprint.preset } : {}) }) } as FullFingerprint;
     for (const [k, v] of Object.entries(stored)) if (v !== undefined) (fp as unknown as Record<string, unknown>)[k] = v;
     const problems = validateFingerprint(fp);
     if (problems.length) throw new LauncherError('start_failed', 'Incoherent fingerprint: ' + problems.join('; '));
 
     // Proxy: credentials never reach the command line; a loopback forwarder holds them.
     let proxy = profile.proxy;
+    const upstream = profile.proxy;
+    let geo: GeoReport | undefined;
     if (proxy) {
       if (this.opts.ipLookup) {
-        const info = await this.opts.ipLookup(proxy).catch(() => undefined);
+        let info: (IpInfo & Partial<GeoReport>) | undefined;
+        let lookupErr = 'no result';
+        try { info = await this.opts.ipLookup(proxy, { preferredLanguages: fp.languages }); }
+        catch (e) { lookupErr = String((e as Error)?.message ?? e).slice(0, 300); }
         this.checkCancelled(entry);
-        if (info) fp = matchToIp(info, fp);
+        const tz = info ? canonicalTimezone(info.timezone) : undefined;
+        if (info && !tz) lookupErr = 'invalid timezone in lookup result';
+        if (info && tz) {
+          const offset = typeof info.utcOffsetMinutes === 'number' ? info.utcOffsetMinutes : utcOffsetMinutes(tz);
+          fp = matchToIp({ ...info, timezone: tz }, fp);
+          geo = { country: info.country, timezone: tz, utcOffsetMinutes: offset, sources: info.sources, singleSource: info.singleSource, cached: info.cached };
+          this.opts.audit?.record('geo.matched', { profileId, country: geo.country, timezone: tz, utcOffsetMinutes: offset, sources: info.sources, cached: info.cached });
+        } else {
+          const open = profile.geoFailOpen === true || (typeof this.opts.geoFailOpen === 'function' ? this.opts.geoFailOpen() : this.opts.geoFailOpen === true);
+          if (!open) {
+            this.opts.audit?.record('launch.fail', { profileId, error: 'geo_lookup_failed', detail: lookupErr });
+            throw new LauncherError('geo_lookup_failed', `Exit-IP geo lookup through the proxy failed: ${lookupErr}`);
+          }
+          this.opts.audit?.record('geo.fail_open', { profileId, detail: lookupErr });
+          warnings.push({ code: 'geo_fail_open', message: 'Geo lookup failed; launched WITHOUT timezone/locale/geolocation matching (geoFailOpen)', detail: lookupErr });
+        }
       }
-      const fwd = new LocalForwarder(proxy);
+      const fwd = new LocalForwarder(proxy, { onFatal: (err) => { void this.killSwitch(profileId, entry, 'forwarder_failed', err.message); } });
       entry.forwarder = fwd; // registered first so doStart's cleanup stops it even if anything below throws
       const { port: fport } = await fwd.start();
       this.checkCancelled(entry);
@@ -231,9 +308,7 @@ export class Launcher {
     const emulate = this.opts.adapter.capabilities?.cdpEmulation === true && this.opts.emulation !== false;
     // Start pages are opened over CDP AFTER emulation/extensions are in place so no page script runs un-emulated.
     const deferStart = cdpExt || emulate;
-    const args = [
-      ...(this.opts.spawnPrefixArgs ?? []),
-      ...this.opts.adapter.buildLaunchArgs({
+    const adapterArgs = this.opts.adapter.buildLaunchArgs({
         profileId,
         userDataDir,
         fingerprint: fp,
@@ -242,7 +317,16 @@ export class Launcher {
         remoteDebuggingPort: port,
         startUrls: deferStart ? undefined : profile.startPages,
         extensionDirs,
-      }),
+      });
+    // Kill-switch (a): with a proxy WebRTC may never use non-proxied UDP. Force the policy flag whatever the adapter/fingerprint said.
+    const webrtcFlag = '--force-webrtc-ip-handling-policy';
+    const forceWebrtc = !!proxy && !adapterArgs.some((a) => a.startsWith(webrtcFlag));
+    if (forceWebrtc && fp.webrtc === 'real') warnings.push({ code: 'webrtc_forced', message: 'webrtc "real" is not allowed with a proxy: non-proxied UDP disabled' });
+    const args = [
+      ...(this.opts.spawnPrefixArgs ?? []),
+      ...adapterArgs,
+      // appended last: Chromium accepts switches after URLs, and node-based test engines pass trailing args to the script
+      ...(forceWebrtc ? [`${webrtcFlag}=disable_non_proxied_udp`] : []),
     ];
     const child = spawn(binary, args, { stdio: 'ignore', windowsHide: true });
     entry.child = child;
@@ -250,6 +334,7 @@ export class Launcher {
     child.once('error', (e) => { spawnErr = e; });
     child.once('exit', () => {
       entry.exited = true;
+      if (entry.monitor) clearInterval(entry.monitor);
       void entry.forwarder?.stop();
       if (this.entries.get(profileId) === entry) this.entries.delete(profileId);
       entry.emu?.dispose();
@@ -308,8 +393,85 @@ export class Launcher {
       }
     }
     this.opts.audit?.record('launch.start', { profileId, pid: child.pid, port, headless: !!o.headless, extensions: extensionDirs?.length ?? 0 });
-    entry.info = { profileId, pid: child.pid!, port, wsEndpoint: ws, startedAt: Date.now() };
+    entry.info = {
+      profileId, pid: child.pid!, port, wsEndpoint: ws, startedAt: Date.now(),
+      ...(warnings.length ? { warnings } : {}), ...(geo ? { geo } : {}),
+      ...(entry.emu ? { emulationLimitations: [...entry.emu.limitations] } : {}),
+    };
+    // Legacy profiles (no pin) are pinned on their first successful launch.
+    if (engine && !profile.engine) this.opts.store.pinEngineIfUnset(profileId, engine, 'lazy');
+    if (upstream && entry.forwarder) this.startMonitor(profileId, entry, upstream, entry.forwarder);
     return entry.info;
+  }
+
+  /** Compare the located binary with the profile's pin. Returns the measured engine (undefined if it could not be hashed). */
+  private async verifyEngine(profileId: string, profile: Profile, binary: string, warnings: LaunchWarning[]): Promise<EngineInfo | undefined> {
+    const strict = this.opts.strictEngine ?? process.env.ABX_ENGINE_STRICT === '1';
+    let actual: EngineInfo | undefined;
+    let err = '';
+    try { actual = await this.pinner.infoFor(binary); } catch (e) { err = String((e as Error)?.message ?? e).slice(0, 200); }
+    const pin = profile.engine;
+    if (!pin) {
+      if (!actual && strict) throw new LauncherError('engine_drift', `Cannot verify the engine binary: ${err}`);
+      return actual;
+    }
+    if (!actual) {
+      const w: LaunchWarning = { code: 'engine_unverified', message: `Could not hash the engine binary: ${err}`, binary: binaryBasename(binary), expectedSha256: pin.sha256 };
+      this.opts.audit?.record('engine.unverified', { profileId, binary: w.binary, error: err });
+      console.warn(JSON.stringify({ level: 'warn', event: 'engine.unverified', profileId, binary: w.binary, error: err }));
+      if (strict) throw new LauncherError('engine_drift', `Cannot verify the engine binary: ${err}`);
+      warnings.push(w);
+      return undefined;
+    }
+    if (actual.sha256 !== pin.sha256) {
+      const d = {
+        profileId, expectedSha256: pin.sha256, actualSha256: actual.sha256, expectedVersion: pin.version, actualVersion: actual.version,
+        binary: binaryBasename(binary),
+      };
+      this.opts.audit?.record('engine.drift', { ...d, strict });
+      console.warn(JSON.stringify({ level: 'warn', event: 'engine.drift', ...d, strict }));
+      if (strict) throw new LauncherError('engine_drift', `Engine binary changed since the profile was pinned (expected ${pin.sha256.slice(0, 12)}, found ${actual.sha256.slice(0, 12)}); re-pin the profile to accept it`);
+      warnings.push({ code: 'engine_drift', message: 'Engine binary differs from the one this profile was pinned to', ...d });
+    }
+    return actual;
+  }
+
+  private startMonitor(profileId: string, entry: Entry, upstream: ProxyConfig, fwd: LocalForwarder): void {
+    const ks = this.opts.killSwitch;
+    if (ks === false) return;
+    const intervalMs = Math.max(50, ks?.intervalMs ?? 15000);
+    const threshold = Math.max(1, ks?.threshold ?? 2);
+    const timeoutMs = ks?.probeTimeoutMs ?? Math.min(5000, intervalMs);
+    const probe = ks?.probe ?? (async (up: ProxyConfig, fport: number) => {
+      if (!fwd.listening) throw new Error('local forwarder is not listening');
+      if (ks?.target) await connectViaForwarder(fport, ks.target, timeoutMs);
+      else await probeUpstream(up, timeoutMs);
+    });
+    let fails = 0; let busy = false;
+    const tick = async () => {
+      if (busy || entry.stopping || entry.exited || entry.killTriggered) return;
+      busy = true;
+      try {
+        await Promise.race([probe(upstream, fwd.port), sleep(timeoutMs + 1000).then(() => { throw new Error('probe timeout'); })]);
+        fails = 0;
+      } catch (e) {
+        fails++;
+        if (fails >= threshold) await this.killSwitch(profileId, entry, 'upstream_unreachable', String((e as Error)?.message ?? e).slice(0, 200), { consecutiveFailures: fails, intervalMs });
+      } finally { busy = false; }
+    };
+    entry.monitor = setInterval(() => { void tick(); }, intervalMs);
+    entry.monitor.unref?.();
+  }
+
+  /** Fail closed: cut the forwarder, audit, stop the profile. Idempotent per start. */
+  private async killSwitch(profileId: string, entry: Entry, reason: string, error: string, extra: Record<string, unknown> = {}): Promise<void> {
+    if (entry.killTriggered || entry.stopping || entry.exited) return;
+    entry.killTriggered = true;
+    if (entry.monitor) clearInterval(entry.monitor);
+    this.opts.audit?.record('killswitch.triggered', { profileId, reason, error, ...extra });
+    console.warn(JSON.stringify({ level: 'warn', event: 'killswitch.triggered', profileId, reason, error, ...extra }));
+    await entry.forwarder?.stop().catch(() => undefined); // no traffic can flow while the browser is being closed
+    if (this.entries.get(profileId) === entry) await this.stop(profileId).catch(() => undefined);
   }
 
   /**
@@ -357,6 +519,7 @@ export class Launcher {
   /** Graceful tree kill, then forced. Resolves when the process has exited. */
   private async kill(entry: Entry): Promise<void> {
     entry.stopping = true;
+    if (entry.monitor) clearInterval(entry.monitor);
     entry.emu?.dispose();
     void entry.cdp?.close();
     const child = entry.child;

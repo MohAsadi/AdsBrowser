@@ -7,7 +7,11 @@
  *   ABX_DATA_DIR     data directory (default: ./abx-data)
  *   ABX_ENGINE_PATH  path to a patched-Chromium binary you have vetted yourself
  *   ABX_ENGINE       fingerprint-chromium | stock (default: stock when no ABX_ENGINE_PATH)
- *   ABX_GEO_MATCH=1  opt in to exit-IP lookup (third-party call) for tz/lang/geo matching
+ *   ABX_GEO_MATCH=0  opt OUT of the default exit-IP lookup (ipwho.is/ipapi.co through the proxy, cross-checked) used to match
+ *                        tz/lang/geo/WebRTC for proxied profiles. Default ON; a failed lookup refuses the launch (fail closed).
+ *   ABX_GEO_TRUST_SINGLE=1  accept one geo provider's answer even if the two providers disagree on country/timezone
+ *   ABX_ENGINE_STRICT=1  refuse to launch a profile whose engine binary SHA-256 differs from its pin (default: warn + audit only)
+ *   ABX_KILLSWITCH_INTERVAL_MS / ABX_KILLSWITCH_THRESHOLD  proxy kill-switch probe interval (15000) and consecutive failures (2)
  *   ABX_API_KEY      API key, at least 32 characters (default: random 64 hex chars, printed ONCE to stderr)
  *   ABX_API_PORT / ABX_UI_PORT  (defaults 50400 / 50401)
  *   ABX_ONE_BY_ONE=1     start profiles one at a time (queue); default for the runtime setting "oneByOne"
@@ -23,7 +27,8 @@ import { resolve } from 'node:path';
 import { ProfileStore } from './store/profileStore.js';
 import { FingerprintChromiumAdapter } from './engine/fingerprintChromium.js';
 import { StockChromiumAdapter } from './engine/stockChromium.js';
-import { checkProxy, defaultFetchIpInfo } from './proxy/index.js';
+import { createGeoLookup } from './proxy/index.js';
+import { EnginePinner } from './launcher/enginePin.js';
 import { Launcher } from './launcher/launcher.js';
 import { AuditLog } from './features/audit.js';
 import { StatusStore } from './features/status.js';
@@ -54,16 +59,16 @@ async function main() {
   const engineName = process.env.ABX_ENGINE ?? (enginePath ? 'fingerprint-chromium' : 'stock');
   const adapter = engineName === 'stock' ? new StockChromiumAdapter(enginePath || undefined) : new FingerprintChromiumAdapter(enginePath);
   if (engineName === 'stock') console.warn('[abx] STOCK engine: isolation, proxy and automation only. NO fingerprint spoofing (stock Chrome ignores it).');
-  // Opt-in (ABX_GEO_MATCH=1): look up each proxy's exit IP via ip-api.com to match timezone/language/geo/WebRTC.
-  // This sends the proxy's exit IP to a third-party service, so it is off by default.
-  const ipLookup = process.env.ABX_GEO_MATCH === '1'
-    ? async (p: Parameters<typeof checkProxy>[0]) => {
-        const r = await checkProxy(p, { fetchIpInfo: defaultFetchIpInfo() });
-        return r.ok && r.exitIp && r.timezone && r.country && r.lat !== undefined && r.lon !== undefined
-          ? { ip: r.exitIp, timezone: r.timezone, country: r.country, lat: r.lat, lon: r.lon, languages: ['en-US', 'en'] }
-          : undefined;
-      }
-    : undefined;
+  // Geo-sync is ON by default for proxied profiles: the exit IP is looked up THROUGH the proxy (ipwho.is + ipapi.co over HTTPS,
+  // cross-checked) before launch to match timezone/language/geolocation/WebRTC. PRIVACY TRADE-OFF: this sends the proxy's exit IP
+  // to those third-party services. Opt out with ABX_GEO_MATCH=0. Fail closed: no lookup result -> the profile does not launch.
+  const geoOn = process.env.ABX_GEO_MATCH !== '0';
+  const geoLookup = geoOn ? createGeoLookup() : undefined;
+  // Engine pinning: SHA-256 + version of the located binary, recorded in each new profile and checked before every launch.
+  const pinner = new EnginePinner(adapter);
+  const provider = pinner.provider();
+  await Promise.resolve(provider()).catch(() => undefined); // warm the hash cache so profile creation pins synchronously
+  store.setEngineInfoProvider(provider);
   // Profile-data vault (opt-in per profile, or globally with ABX_VAULT=1): browser data dirs encrypted at rest.
   let launcherRef: Launcher | undefined;
   const vault = new Vault({
@@ -80,7 +85,12 @@ async function main() {
   if (rec.resealed.length || rec.failed.length || rec.live.length) console.warn(`[abx] vault recovery: resealed ${rec.resealed.length}, FAILED ${rec.failed.length}, still in use by a live process ${rec.live.length} (see GET /v1/vault/status)`);
   // Sealed files of profiles that no longer exist (e.g. purged by an older version) are removed.
   for (const id of await vault.orphans([...store.list(), ...store.list({ trash: true })].map((p) => p.id))) await vault.forget(id).catch(() => undefined);
-  const launcher = new Launcher({ store, adapter, audit, extensions, ipLookup, vault });
+  const launcher = new Launcher({
+    store, adapter, audit, extensions, vault, enginePinner: pinner,
+    ipLookup: geoLookup,
+    // Kill-switch probe: through the forwarder to the lookup host when geo-sync is on (already consented), else upstream liveness only.
+    killSwitch: { intervalMs: Number(process.env.ABX_KILLSWITCH_INTERVAL_MS) || 15000, threshold: Number(process.env.ABX_KILLSWITCH_THRESHOLD) || 2, ...(geoOn ? { target: { host: 'ipwho.is', port: 443 } } : {}) },
+  });
   launcherRef = launcher;
   const purged = launcher.purgeStaleQuick(); // leftovers of quick profiles from a crashed session
   if (purged.length) console.warn(`[abx] Removed ${purged.length} stale quick profile(s).`);

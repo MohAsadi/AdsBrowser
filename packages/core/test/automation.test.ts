@@ -258,33 +258,43 @@ describe('Synchronizer', () => {
     const followers = await Promise.all(Array.from({ length: n }, (_, i) => client.attach('F' + i)));
     return { srv, client, master, followers };
   }
-  // The binding name is random per session and calls are only accepted from the main frame's default context.
-  const bind = (srv: FakeCdp, sync: Synchronizer, payload: object) => srv.emit('Runtime.bindingCalled', { name: sync.binding, executionContextId: 1, payload: JSON.stringify(payload) }, 'S-M');
-  const mainFrame = (srv: FakeCdp, url = 'about:blank') => {
-    srv.emit('Page.frameNavigated', { frame: { id: 'MAIN', url } }, 'S-M');
-    srv.emit('Runtime.executionContextCreated', { context: { id: 1, name: worldOf(srv), auxData: { isDefault: false, type: 'isolated', frameId: 'MAIN' } } }, 'S-M');
+  // Capture is polled from an isolated world: no binding, no Runtime.enable. The master's fake models createIsolatedWorld + evaluate{contextId}.
+  const pending: object[] = [];
+  const installWorld = (srv: FakeCdp) => {
+    pending.length = 0;
+    let ctx = 20;
+    srv.handlers.set('Page.getFrameTree', () => ({ frameTree: { frame: { id: 'MAIN' } } }));
+    srv.handlers.set('Page.createIsolatedWorld', () => ({ executionContextId: ++ctx }));
+    srv.handlers.set('Runtime.evaluate', (p, m) => {
+      if (m.sessionId !== 'S-M' || typeof p.contextId !== 'number') return {};
+      if (p.contextId !== ctx) throw new Error('Cannot find context with specified id');
+      if (String(p.expression).includes('const hn')) return { result: { value: true } };
+      if (String(p.expression).includes('dispose')) return { result: {} };
+      return { result: { value: JSON.stringify(pending.splice(0)) } };
+    });
   };
-  const worldOf = (srv: FakeCdp) => srv.calls('Runtime.addBinding', 'S-M')[0].params.executionContextName as string;
+  const bind = async (srv: FakeCdp, sync: Synchronizer, payload: object) => { pending.push(payload); await new Promise((r) => setTimeout(r, 60)); await sync.idle(); void srv; };
+  const mainFrame = (srv: FakeCdp, url = 'about:blank') => { srv.emit('Page.frameNavigated', { frame: { id: 'MAIN', url } }, 'S-M'); };
 
   it('installs capture on master only and mirrors input to every follower', async () => {
     const { srv, master, followers } = await rig();
+    installWorld(srv);
     const errors: string[] = [];
     const sync = new Synchronizer({
       master: { id: 'm', page: master }, followers: followers.map((f, i) => ({ id: 'f' + i, page: f })),
-      onError: (id, e) => errors.push(id + ':' + e.message),
+      onError: (id, e) => errors.push(id + ':' + e.message), pollIntervalMs: 10,
     });
     await sync.start();
-    expect(srv.calls('Runtime.addBinding', 'S-M')[0].params).toEqual({ name: sync.binding, executionContextName: sync.worldName });
-    expect(srv.calls('Page.addScriptToEvaluateOnNewDocument', 'S-M')[0].params.worldName).toBe(sync.worldName);
-    expect(sync.binding).not.toBe('__abxSync');
+    expect(srv.calls('Page.createIsolatedWorld', 'S-M')[0].params).toEqual({ frameId: 'MAIN', worldName: sync.worldName, grantUniveralAccess: false });
+    for (const m of ['Runtime.enable', 'Runtime.addBinding', 'Console.enable', 'Debugger.enable', 'Log.enable', 'Page.addScriptToEvaluateOnNewDocument']) expect(srv.calls(m), m).toHaveLength(0);
+    expect(srv.calls('Page.createIsolatedWorld', 'S-F0')).toHaveLength(0);
     mainFrame(srv, 'https://site.test/a');
-    expect(srv.calls('Page.addScriptToEvaluateOnNewDocument', 'S-M')).toHaveLength(1);
-    expect(srv.calls('Runtime.addBinding', 'S-F0')).toHaveLength(0);
+    await new Promise((r) => setTimeout(r, 30));
 
-    bind(srv, sync, { t: 'click', x: 100, y: 50, button: 0 });
-    bind(srv, sync, { t: 'text', text: 'h' });
-    bind(srv, sync, { t: 'key', key: 'Enter', code: 'Enter' });
-    bind(srv, sync, { t: 'scroll', x: 0, y: 300 });
+    await bind(srv, sync, { t: 'click', x: 100, y: 50, button: 0 });
+    await bind(srv, sync, { t: 'text', text: 'h' });
+    await bind(srv, sync, { t: 'key', key: 'Enter', code: 'Enter' });
+    await bind(srv, sync, { t: 'scroll', x: 0, y: 300 });
     srv.emit('Page.frameNavigated', { frame: { id: 'SUB', url: 'https://site.test/iframe', parentId: 'MAIN' } }, 'S-M');
     srv.emit('Page.frameNavigated', { frame: { id: 'MAIN', url: 'https://site.test/a' } }, 'S-M'); // duplicate
     await tick();
@@ -305,32 +315,31 @@ describe('Synchronizer', () => {
     expect(errors).toEqual([]);
 
     sync.pause();
-    bind(srv, sync, { t: 'text', text: 'z' });
-    await tick();
+    await bind(srv, sync, { t: 'text', text: 'z' });
     expect(srv.calls('Input.insertText', 'S-F0')).toHaveLength(1);
     sync.resume();
     await sync.stop();
-    bind(srv, sync, { t: 'text', text: 'q' });
-    await tick();
+    await bind(srv, sync, { t: 'text', text: 'q' });
     expect(srv.calls('Input.insertText', 'S-F0')).toHaveLength(1);
-    expect(srv.calls('Runtime.removeBinding', 'S-M')).toHaveLength(1);
   });
 
   it('scales click coordinates to follower viewport and isolates follower errors', async () => {
     const { srv, master, followers } = await rig();
+    installWorld(srv);
     srv.handlers.set('Page.getLayoutMetrics', (_p, m) => (m.sessionId === 'S-F0' ? { cssVisualViewport: { clientWidth: 500, clientHeight: 400 } } : {}));
     srv.handlers.set('Input.insertText', (_p, m) => { if (m.sessionId === 'S-F1') throw new Error('detached'); return {}; });
     const errors: string[] = [];
     const sync = new Synchronizer({
       master: { id: 'm', page: master }, followers: followers.map((f, i) => ({ id: 'f' + i, page: f })),
-      onError: (id, e) => errors.push(`${id}:${e.message}`),
+      onError: (id, e) => errors.push(`${id}:${e.message}`), pollIntervalMs: 10,
     });
     await sync.start();
     mainFrame(srv);
-    bind(srv, sync, { t: 'click', x: 1000, y: 400, vw: 1000, vh: 800 });
-    bind(srv, sync, { t: 'text', text: 'a' });
+    await bind(srv, sync, { t: 'click', x: 1000, y: 400, vw: 1000, vh: 800 });
+    await bind(srv, sync, { t: 'text', text: 'a' });
     await tick();
     await sync.idle();
+    await sync.stop();
     expect(srv.calls('Input.dispatchMouseEvent', 'S-F0')[1].params).toMatchObject({ x: 500, y: 200 });
     expect(srv.calls('Input.dispatchMouseEvent', 'S-F1')[1].params).toMatchObject({ x: 1000, y: 400 }); // no metrics -> absolute
     expect(srv.calls('Input.insertText', 'S-F0')).toHaveLength(1);

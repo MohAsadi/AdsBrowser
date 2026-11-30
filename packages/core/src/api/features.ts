@@ -77,7 +77,7 @@ const MAX_TRASH_DAYS = 3650;
 /** Effective, operator-visible settings (see GET /v1/settings). */
 export interface ApiSettings { oneByOne: boolean; trashRetentionDays: number }
 
-const launcherStatus = { not_found: 404, already_running: 409, trashed: 409, no_engine: 503, start_failed: 502, locked: 423 } as const;
+const launcherStatus = { not_found: 404, already_running: 409, trashed: 409, no_engine: 503, start_failed: 502, locked: 423, engine_drift: 409, geo_lookup_failed: 502 } as const;
 export function launcherHttpError(e: LauncherError): HttpError { return new HttpError(launcherStatus[e.code], e.message); }
 
 function abortSleep(signal: AbortSignal) {

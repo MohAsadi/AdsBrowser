@@ -28,6 +28,9 @@ export class FingerprintChromiumAdapter implements EngineAdapter {
     const args = [
       `--user-data-dir=${spec.userDataDir}`,
       `--remote-debugging-port=${spec.remoteDebuggingPort ?? 0}`,
+      // Chrome >= 1xx may ignore --remote-debugging-address for security (it binds loopback only regardless); the
+      // real guarantee that the port is NOT reachable off-box is asserted by a listening-socket test, not by this flag.
+      '--remote-debugging-address=127.0.0.1',
       `--fingerprint=${fp.seed}`,
       `--fingerprint-platform=${fp.os}`,
       '--no-first-run',

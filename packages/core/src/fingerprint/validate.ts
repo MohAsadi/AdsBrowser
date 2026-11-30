@@ -1,12 +1,22 @@
 import { OS_EXCLUSIVE_FONTS, VALID_DEVICE_MEMORY, memoryOptionsForCores } from './data.js';
 import type { OS } from './data.js';
 import { buildUserAgent, platformFor } from './generate.js';
+import { getPreset, presetDprs, presetFonts } from './presets.js';
 import type { FullFingerprint } from './types.js';
 
 const OSES: OS[] = ['windows', 'macos', 'linux'];
 
+export interface ValidateOptions {
+  /**
+   * Also require cores / memory / (screen, dpr) pairs to be exactly one of the preset's own values. Off by default
+   * because users may explicitly override hardwareConcurrency/screen/devicePixelRatio on a profile; identity fields
+   * (OS, UA/CH, GPU, WebGL, fonts, voices, battery, dpr family) are ALWAYS enforced when `fp.preset` is set.
+   */
+  strictHardware?: boolean;
+}
+
 /** Returns a list of incoherence errors; empty array means the fingerprint is coherent. */
-export function validateFingerprint(fp: FullFingerprint): string[] {
+export function validateFingerprint(fp: FullFingerprint, opts: ValidateOptions = {}): string[] {
   const errs: string[] = [];
   const os = fp.os;
   if (!OSES.includes(os)) {
@@ -126,5 +136,52 @@ export function validateFingerprint(fp: FullFingerprint): string[] {
   const g = fp.geolocation;
   if (g && (Math.abs(g.lat) > 90 || Math.abs(g.lon) > 180)) errs.push('geolocation out of range');
 
+  if (fp.preset !== undefined) validatePresetCoherence(fp, opts, errs);
   return errs;
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** All fields of a fingerprint that carries a `preset` must belong to that ONE preset (no cross-preset / cross-OS leaks). */
+function validatePresetCoherence(fp: FullFingerprint, opts: ValidateOptions, errs: string[]): void {
+  const p = typeof fp.preset === 'string' ? getPreset(fp.preset) : undefined;
+  if (!p) { errs.push(`unknown preset "${String(fp.preset)}"`); return; }
+  const tag = `preset ${p.id}`;
+  if (p.os !== fp.os) errs.push(`${tag} is for ${p.os}, not ${fp.os}`);
+  if (fp.platform !== p.platform) errs.push(`navigator.platform "${fp.platform}" does not match ${tag}`);
+  if (fp.gpu?.vendor !== p.gpu.vendor || fp.gpu?.renderer !== p.gpu.renderer) errs.push(`GPU vendor/renderer does not match ${tag}`);
+  if (fp.webgl !== undefined && !same(fp.webgl, p.webgl)) errs.push(`WebGL capability profile does not match ${tag}`);
+  const ch = fp.clientHints;
+  if (ch) {
+    if (ch.architecture !== p.architecture) errs.push(`client-hint architecture "${ch.architecture}" does not match ${tag}`);
+    if (ch.bitness !== '64') errs.push('client-hint bitness must be "64"');
+    if (ch.wow64 === true) errs.push('client-hint wow64 must be false');
+    if (ch.model !== '') errs.push('client-hint model must be empty on desktop');
+    if (!p.platformVersions.includes(ch.platformVersion)) errs.push(`client-hint platformVersion "${ch.platformVersion}" does not match ${tag}`);
+  }
+  // fonts: only this preset's OS version fonts; all base fonts present
+  if (Array.isArray(fp.fonts)) {
+    const db = presetFonts(p);
+    const universe = new Set([...db.base, ...db.optional]);
+    const foreign = fp.fonts.filter((f) => !universe.has(f));
+    if (foreign.length) errs.push(`font(s) not belonging to ${tag}: ${foreign.slice(0, 3).join(', ')}`);
+    const missing = db.base.filter((f) => !fp.fonts.includes(f));
+    if (missing.length) errs.push(`${tag} base font(s) missing: ${missing.slice(0, 3).join(', ')}`);
+  }
+  if (fp.speechVoices !== undefined) {
+    const foreign = fp.speechVoices.filter((v) => !p.voices.includes(v));
+    if (foreign.length) errs.push(`speech voice(s) not belonging to ${tag}: ${foreign.slice(0, 3).join(', ')}`);
+  }
+  const md = fp.mediaDevices;
+  if (md) {
+    const bad = (n: number, [lo, hi]: [number, number]) => !(Number.isInteger(n) && n >= lo && n <= hi);
+    if (bad(md.audioInputs, p.media.audioIn) || bad(md.audioOutputs, p.media.audioOut) || bad(md.videoInputs, p.media.video)) errs.push(`media device counts do not match ${tag}`);
+  }
+  if (p.formFactor === 'desktop' && fp.battery && !(fp.battery.charging === true && fp.battery.level === 1)) errs.push(`${tag} is a desktop: battery must be the no-battery default`);
+  if (!presetDprs(p).includes(fp.devicePixelRatio)) errs.push(`devicePixelRatio ${fp.devicePixelRatio} does not belong to ${tag}`);
+  if (opts.strictHardware) {
+    if (!p.cores.includes(fp.hardwareConcurrency)) errs.push(`hardwareConcurrency ${fp.hardwareConcurrency} does not belong to ${tag}`);
+    if (!p.memory.includes(fp.deviceMemory)) errs.push(`deviceMemory ${fp.deviceMemory} does not belong to ${tag}`);
+    if (!p.screens.some((s) => s.width === fp.screen?.width && s.height === fp.screen?.height && s.dpr === fp.devicePixelRatio)) errs.push(`screen ${fp.screen?.width}x${fp.screen?.height}@${fp.devicePixelRatio} does not belong to ${tag}`);
+  }
 }

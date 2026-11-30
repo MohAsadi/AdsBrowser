@@ -101,11 +101,11 @@ export const SCREENS: Record<OS, ScreenEntry[]> = {
 export const FONTS: Record<OS, { base: string[]; optional: string[] }> = {
   windows: {
     base: ['Segoe UI', 'Calibri', 'Consolas', 'Cambria', 'Tahoma', 'Arial', 'Courier New', 'Times New Roman', 'Verdana', 'Georgia', 'Trebuchet MS', 'Segoe UI Emoji', 'Lucida Console'],
-    optional: ['Candara', 'Corbel', 'Constantia', 'Franklin Gothic Medium', 'Palatino Linotype', 'Segoe Print', 'Segoe Script', 'Sylfaen', 'Microsoft Sans Serif', 'Comic Sans MS', 'Impact', 'Gabriola', 'Ebrima', 'MS Gothic', 'Malgun Gothic', 'Bahnschrift'],
+    optional: ['Candara', 'Corbel', 'Constantia', 'Franklin Gothic Medium', 'Palatino Linotype', 'Segoe Print', 'Segoe Script', 'Sylfaen', 'Microsoft Sans Serif', 'Comic Sans MS', 'Impact', 'Gabriola', 'Ebrima', 'MS Gothic', 'Malgun Gothic', 'Bahnschrift', 'Microsoft YaHei', 'Segoe UI Variable'],
   },
   macos: {
     base: ['Helvetica Neue', 'Menlo', 'Monaco', 'Apple Color Emoji', 'Lucida Grande', 'Helvetica', 'Geneva', 'Arial', 'Courier New', 'Times New Roman', 'Verdana', 'Georgia'],
-    optional: ['Avenir', 'Avenir Next', 'Futura', 'Gill Sans', 'Optima', 'Palatino', 'Hoefler Text', 'Baskerville', 'American Typewriter', 'Didot', 'Copperplate', 'Papyrus', 'Marker Felt', 'Trebuchet MS', 'Comic Sans MS', 'Impact', 'Apple Symbols', 'PingFang SC'],
+    optional: ['Avenir', 'Avenir Next', 'Futura', 'Gill Sans', 'Optima', 'Palatino', 'Hoefler Text', 'Baskerville', 'American Typewriter', 'Didot', 'Copperplate', 'Papyrus', 'Marker Felt', 'Trebuchet MS', 'Comic Sans MS', 'Impact', 'Apple Symbols', 'PingFang SC', 'SF Pro Text', 'SF Pro Display', 'SF Mono'],
   },
   linux: {
     base: ['DejaVu Sans', 'DejaVu Sans Mono', 'DejaVu Serif', 'Liberation Sans', 'Liberation Serif', 'Liberation Mono', 'Noto Sans', 'Noto Serif', 'Ubuntu', 'Cantarell'],
@@ -115,8 +115,8 @@ export const FONTS: Record<OS, { base: string[]; optional: string[] }> = {
 
 /** Fonts that exist only on one OS (used for cross-OS leak detection). */
 export const OS_EXCLUSIVE_FONTS: Record<OS, string[]> = {
-  windows: ['Segoe UI', 'Calibri', 'Consolas', 'Cambria', 'Segoe UI Emoji', 'Lucida Console', 'Candara', 'Corbel', 'Constantia', 'Segoe Print', 'Segoe Script', 'Bahnschrift', 'Microsoft Sans Serif', 'Palatino Linotype', 'Franklin Gothic Medium'],
-  macos: ['Helvetica Neue', 'Menlo', 'Monaco', 'Apple Color Emoji', 'Lucida Grande', 'Avenir', 'Avenir Next', 'Futura', 'Gill Sans', 'Optima', 'Hoefler Text', 'Apple Symbols', 'PingFang SC', 'Marker Felt'],
+  windows: ['Segoe UI', 'Calibri', 'Consolas', 'Cambria', 'Segoe UI Emoji', 'Lucida Console', 'Candara', 'Corbel', 'Constantia', 'Segoe Print', 'Segoe Script', 'Bahnschrift', 'Microsoft Sans Serif', 'Palatino Linotype', 'Franklin Gothic Medium', 'Microsoft YaHei', 'Segoe UI Variable'],
+  macos: ['Helvetica Neue', 'Menlo', 'Monaco', 'Apple Color Emoji', 'Lucida Grande', 'Avenir', 'Avenir Next', 'Futura', 'Gill Sans', 'Optima', 'Hoefler Text', 'Apple Symbols', 'PingFang SC', 'Marker Felt', 'SF Pro Text', 'SF Pro Display', 'SF Mono'],
   linux: ['DejaVu Sans', 'DejaVu Sans Mono', 'DejaVu Serif', 'Liberation Sans', 'Liberation Serif', 'Liberation Mono', 'Ubuntu', 'Cantarell', 'Noto Color Emoji', 'FreeSans', 'FreeSerif', 'FreeMono'],
 };
 

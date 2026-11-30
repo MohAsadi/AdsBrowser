@@ -115,3 +115,71 @@ d('live: synchronizer + window tiling', () => {
     }
   }, 30000);
 });
+
+// Runtime.enable leak: a page can detect it by passing an Error with a getter on `stack` to console.debug (the DevTools console
+// serialiser reads .stack only while the Runtime domain is enabled). The poll-based Synchronizer must never turn it on.
+d('live: synchronizer leaves no Runtime.enable footprint', () => {
+  let s: Stack; let web: Site;
+  const ids: string[] = []; let hs: PageHandle[] = [];
+  const PROBE = `<html><body style="margin:0"><button id="b" style="position:absolute;left:5%;top:10%;width:20%;height:10%" onclick="c.textContent=+c.textContent+1">go</button>
+    <div id="c" style="position:absolute;left:60%;top:10%">0</div>
+    <script>window.__leak = () => { let n = 0; const e = new Error('probe'); Object.defineProperty(e, 'stack', { get() { n++; return ''; } }); console.debug(e); return n; };</script></body></html>`;
+
+  beforeAll(async () => {
+    s = await startStack();
+    web = await site((_req, res) => html(res, PROBE));
+    for (let i = 0; i < 2; i++) ids.push(await s.newProfile(i === 0 ? 'lmaster' : 'lfollower'));
+    const infos = await Promise.all(ids.map((id) => s.start(id)));
+    hs = await Promise.all(infos.map((i) => openPage(i.wsEndpoint)));
+    await Promise.all(hs.map((h) => goto(h.page, web.origin + '/one')));
+  }, 120000);
+  afterAll(async () => {
+    await Promise.all(hs.map((h) => h.close().catch(() => undefined)));
+    await s?.close(); await web?.close();
+  }, 60000);
+
+  const rect = (h: PageHandle, sel: string) => ev<{ x: number; y: number }>(h.page, `(()=>{const r=document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()`);
+  const mouse = async (h: PageHandle, x: number, y: number) => {
+    await h.page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+    await h.page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+    await h.page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+  };
+
+  it('with sync running on the master, the probe does not fire; Runtime.enable is never sent; input + navigation still mirror', async () => {
+    const [master, follower] = hs as [PageHandle, PageHandle];
+    const sent: string[] = [];
+    const spy = { send: (m: string, p?: any) => { sent.push(m); return master.page.send(m, p); }, on: master.page.on.bind(master.page) } as unknown as typeof master.page;
+    const { Synchronizer } = await import('../src/automation/sync.js');
+    const sync = new Synchronizer({ master: { id: 'm', page: spy }, followers: [{ id: 'f', page: follower.page }], pollIntervalMs: 60 });
+    await sync.start();
+    try {
+      // Positive control: the probe IS sensitive on this browser when Runtime.enable is on (separate window/session = the follower).
+      const baseline = await ev<number>(follower.page, 'window.__leak()');
+      await follower.page.send('Runtime.enable');
+      const controlHits = await ev<number>(follower.page, 'window.__leak()');
+      await follower.page.send('Runtime.disable');
+      const probeSensitive = controlHits > 0;
+      expect(baseline).toBe(0);
+      if (!probeSensitive) console.warn('[live-sync] Runtime.enable probe is INSENSITIVE on this browser build; relying on the CDP-traffic spy assertion');
+
+      // Master with sync running: probe silent, twice, including after a navigation (new world) and real input.
+      expect(await ev<number>(master.page, 'window.__leak()')).toBe(0);
+      const b = await rect(master, '#b');
+      await mouse(master, b.x, b.y);
+      await until('click mirrored', async () => (await ev(follower.page, 'c.textContent')) === '1');
+      await master.page.send('Page.navigate', { url: web.origin + '/two' });
+      await until('follower navigated', async () => (await ev(follower.page, 'location.pathname + "|" + document.readyState')) === '/two|complete');
+      await until('master loaded', async () => (await ev(master.page, 'location.pathname + "|" + document.readyState')) === '/two|complete');
+      await new Promise((r) => setTimeout(r, 400)); // world re-created after navigation
+      const b2 = await rect(master, '#b');
+      await mouse(master, b2.x, b2.y);
+      await until('click after navigation mirrored (world re-created)', async () => (await ev(follower.page, 'c.textContent')) === '1');
+      expect(await ev<number>(master.page, 'window.__leak()')).toBe(0);
+      if (probeSensitive) expect(controlHits).toBeGreaterThan(0);
+
+      // Traffic spy (always asserted, independent of the probe's sensitivity).
+      for (const m of ['Runtime.enable', 'Console.enable', 'Debugger.enable', 'Log.enable', 'Runtime.addBinding']) expect(sent.includes(m), m).toBe(false);
+      expect(sent).toContain('Page.createIsolatedWorld');
+    } finally { await sync.stop(); }
+  }, 60000);
+});

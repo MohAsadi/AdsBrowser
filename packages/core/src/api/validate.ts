@@ -1,5 +1,6 @@
 /** Strict request-body validation for the API. Every failure is an HttpError(400) with a fixed, safe message. */
 import { HttpError } from './http.js';
+import { getPreset } from '../fingerprint/presets.js';
 import { parseProxy } from '../proxy/parse.js';
 import type { ProxyConfig } from '../engine/adapter.js';
 import type { ProfileData } from '../store/profileStore.js';
@@ -116,7 +117,7 @@ export function proxyOrBad(v: unknown, where: string): ProxyConfig {
 
 export interface ProfileDeps { statuses?: StatusStore; knownExtension?: (id: string) => boolean }
 
-const FP_KEYS = ['seed', 'os', 'userAgent', 'screen', 'hardwareConcurrency', 'deviceMemory', 'gpu', 'timezone', 'languages', 'geolocation', 'webrtc', 'availScreen', 'viewport', 'devicePixelRatio'] as const;
+const FP_KEYS = ['seed', 'os', 'preset', 'userAgent', 'screen', 'hardwareConcurrency', 'deviceMemory', 'gpu', 'timezone', 'languages', 'geolocation', 'webrtc', 'availScreen', 'viewport', 'devicePixelRatio'] as const;
 
 function checkFingerprint(f: unknown): ProfileData['fingerprint'] {
   if (!f || typeof f !== 'object' || Array.isArray(f)) bad('fingerprint {seed, os} is required');
@@ -125,6 +126,12 @@ function checkFingerprint(f: unknown): ProfileData['fingerprint'] {
   if (typeof o.seed !== 'number' || !Number.isFinite(o.seed) || !['windows', 'macos', 'linux'].includes(o.os as string)) bad('fingerprint {seed, os} is required');
   if (JSON.stringify(o).length > 8192) bad('fingerprint is too large');
   exact(o, FP_KEYS, 'fingerprint');
+  if (o.preset !== undefined) {
+    if (typeof o.preset !== 'string' || o.preset.length > 64) bad('fingerprint.preset must be a string (max 64)');
+    const pr = getPreset(o.preset);
+    if (!pr) bad('fingerprint.preset is not a known preset id');
+    else if (pr.os !== o.os) bad(`fingerprint.preset ${pr.id} is for ${pr.os}, not ${String(o.os)}`);
+  }
   for (const k of ['userAgent', 'timezone']) if (o[k] !== undefined && (typeof o[k] !== 'string' || (o[k] as string).length > 500)) bad(`fingerprint.${k} must be a string`);
   for (const k of ['hardwareConcurrency', 'deviceMemory']) if (o[k] !== undefined && (typeof o[k] !== 'number' || !Number.isFinite(o[k] as number))) bad(`fingerprint.${k} must be a number`);
   if (o.languages !== undefined && (!Array.isArray(o.languages) || o.languages.length > 20 || o.languages.some((x) => typeof x !== 'string' || x.length > 35))) bad('fingerprint.languages must be string[]');

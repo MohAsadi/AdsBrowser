@@ -176,7 +176,28 @@ export async function openTunnel(p: ProxyConfig, host: string, port: number, tim
   return sock;
 }
 
-export interface ForwarderOptions { host?: string; connectTimeoutMs?: number }
+export interface ForwarderOptions {
+  host?: string;
+  connectTimeoutMs?: number;
+  /** Called once if the listening server errors or closes without stop() having been called (kill-switch hook). */
+  onFatal?: (err: Error) => void;
+}
+
+/**
+ * Cheap upstream liveness probe: TCP/TLS connect to the proxy itself, plus a SOCKS5 greeting round trip (and SOCKS4 nothing).
+ * Does not contact any third party. Rejects if the upstream is down or not speaking its protocol.
+ */
+export async function probeUpstream(p: ProxyConfig, timeoutMs = 5000): Promise<void> {
+  const sock = await connectUpstream(p, timeoutMs);
+  try {
+    if (p.type !== 'socks5') return;
+    const r = new Reader(sock);
+    sock.setTimeout(timeoutMs, () => sock.destroy(new Error('upstream probe timeout')));
+    sock.write(Buffer.from([5, 1, 0]));
+    const sel = await r.read(2);
+    if (sel[0] !== 5) throw new Error('not a SOCKS5 server');
+  } finally { sock.destroy(); }
+}
 
 /**
  * Loopback-only HTTP proxy that forwards to an authenticated upstream, so the browser can be
@@ -188,6 +209,9 @@ export class LocalForwarder {
   private server: http.Server;
   private sockets = new Set<net.Socket>();
   private timeoutMs: number;
+  private stopping = false;
+  private started = false;
+  private fatalFired = false;
 
   constructor(private upstream: ProxyConfig, opts: ForwarderOptions = {}) {
     this.host = opts.host ?? '127.0.0.1';
@@ -199,6 +223,9 @@ export class LocalForwarder {
       this.sockets.add(s);
       s.on('close', () => this.sockets.delete(s));
     });
+    const fatal = (e: Error) => { if (!this.started || this.stopping || this.fatalFired) return; this.fatalFired = true; try { opts.onFatal?.(e); } catch { /* ignore */ } };
+    this.server.on('error', fatal);
+    this.server.on('close', () => fatal(new Error('forwarder server closed unexpectedly')));
     this.server.on('clientError', (_e, s) => { if (s.writable) s.end('HTTP/1.1 400 Bad Request\r\n\r\n'); });
   }
 
@@ -211,10 +238,15 @@ export class LocalForwarder {
       this.server.listen(0, this.host, () => { this.server.off('error', reject); resolve(); });
     });
     this.port = (this.server.address() as net.AddressInfo).port;
+    this.started = true;
     return { host: this.host, port: this.port };
   }
 
+  /** True while the loopback server is accepting connections. */
+  get listening(): boolean { return this.server.listening; }
+
   async stop(): Promise<void> {
+    this.stopping = true;
     for (const s of this.sockets) s.destroy();
     this.sockets.clear();
     if (!this.server.listening) return;

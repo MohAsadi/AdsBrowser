@@ -234,7 +234,7 @@ export function createApiServer(opts: ApiOptions) {
         const i = await features.startQueued(() => opts.launcher.start(id, { headless: b.headless === true, password: b.password }));
         features.clearFailures(id, req);
         features.record('started', id, { details: { headless: b.headless === true } });
-        return send(res, 200, { port: i.port, wsEndpoint: i.wsEndpoint, pid: i.pid });
+        return send(res, 200, { port: i.port, wsEndpoint: i.wsEndpoint, pid: i.pid, ...(i.warnings?.length ? { warnings: i.warnings } : {}), ...(i.geo ? { geo: i.geo } : {}), ...(i.emulationLimitations?.length ? { emulationLimitations: i.emulationLimitations } : {}) });
       } catch (e) {
         if (e instanceof LauncherError) {
           if (e.code === 'locked') features.failedPassword(id, req);

@@ -49,8 +49,10 @@ export type SyncEvent =
 export interface SynchronizerOptions {
   master: SyncMember;
   followers: SyncMember[];
-  /** Binding name; default is a random per-session name (never guessable by page content). */
-  bindingName?: string;
+  /** Name of the capture hook global inside the isolated world; default is random per session (never guessable by page content). */
+  hookName?: string;
+  /** How often the Node side drains the in-world event queue (default 150 ms). */
+  pollIntervalMs?: number;
   onError?: (memberId: string, err: Error, ev?: SyncEvent) => void;
   onEvent?: (ev: SyncEvent) => void;
   rng?: Rng;
@@ -59,7 +61,7 @@ export interface SynchronizerOptions {
   humanize?: boolean;
 }
 
-const MAX_TEXT = 1000, MAX_URL = 2048, MAX_COORD = 100_000, MAX_SCROLL = 10_000_000, MAX_PAYLOAD = 8192;
+const MAX_TEXT = 1000, MAX_URL = 2048, MAX_COORD = 100_000, MAX_SCROLL = 10_000_000, MAX_DRAIN = 262_144, MAX_QUEUE = 200;
 
 const KEY_CODES: Record<string, number> = {
   Enter: 13, Backspace: 8, Tab: 9, Escape: 27, Delete: 46, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
@@ -67,22 +69,21 @@ const KEY_CODES: Record<string, number> = {
 };
 
 /**
- * Capture script. It runs ONLY in an ISOLATED WORLD (never the page's main world): isolated-world globals/prototypes cannot be
- * overridden or observed by page scripts, and the binding is exposed to that world alone (Runtime.addBinding executionContextName),
- * so a hostile master page can neither steal the binding nor poison JSON.stringify & co. Every builtin is captured in the closure
- * at install time. DOM listeners still receive the real (isTrusted) input events.
+ * Capture script. It runs ONLY in an ISOLATED WORLD created via Page.createIsolatedWorld (never the page's main world): isolated-world
+ * globals/prototypes cannot be overridden or observed by page scripts, so a hostile master page can neither read the queue nor poison
+ * JSON.stringify & co. There is NO binding and the Runtime domain is never switched on (both are page-detectable / need context events): events are
+ * appended to an in-world queue and the Node side polls it with Runtime.evaluate({contextId}). Every builtin is captured in the
+ * closure at install time. DOM listeners still receive the real (isTrusted) input events.
+ * The hook `globalThis[hook]()` returns the JSON string of the queued events (and empties the queue); `hook.dispose()` removes listeners.
  */
-export function captureScript(binding: string): string {
+export function captureScript(hook: string): string {
   return `(() => {
-  const bn = ${JSON.stringify(binding)};
-  const flag = bn + '_i';
-  if (window[flag]) return;
-  const fn = window[bn];
-  if (typeof fn !== 'function') return;
-  window[flag] = true;
+  const hn = ${JSON.stringify(hook)};
+  if (typeof globalThis[hn] === 'function') return true;
   const stringify = JSON.stringify.bind(JSON), setT = setTimeout, clearT = clearTimeout, esc = CSS.escape.bind(CSS);
   const special = ${JSON.stringify(Object.keys(KEY_CODES))};
-  const send = (o) => { try { fn(stringify(o)); } catch (e) {} };
+  let q = [];
+  const send = (o) => { if (q.length < ${MAX_QUEUE}) q.push(o); };
   const cssPath = (el) => {
     const parts = [];
     for (let n = el; n && n.nodeType === 1 && n !== document.documentElement; n = n.parentElement) {
@@ -92,7 +93,9 @@ export function captureScript(binding: string): string {
     }
     return 'html > ' + parts.join(' > ');
   };
-  addEventListener('click', (e) => {
+  const subs = [];
+  const on = (t, f) => { addEventListener(t, f, true); subs.push([t, f]); };
+  on('click', (e) => {
     if (!e.isTrusted) return;
     const o = { t: 'click', x: e.clientX, y: e.clientY, button: e.button, vw: innerWidth, vh: innerHeight };
     try {
@@ -103,15 +106,24 @@ export function captureScript(binding: string): string {
       }
     } catch (err) {}
     send(o);
-  }, true);
-  addEventListener('keydown', (e) => {
+  });
+  on('keydown', (e) => {
     if (!e.isTrusted || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key.length === 1) send({ t: 'text', text: e.key });
     else if (special.includes(e.key)) send({ t: 'key', key: e.key, code: e.code });
-  }, true);
-  addEventListener('paste', (e) => { if (!e.isTrusted) return; const t = e.clipboardData && e.clipboardData.getData('text'); if (t && t.length <= ${MAX_TEXT}) send({ t: 'text', text: t }); }, true);
-  let st; addEventListener('scroll', (e) => { if (!e.isTrusted || e.target !== document) return; clearT(st); st = setT(() => send({ t: 'scroll', x: scrollX, y: scrollY }), 80); }, true);
+  });
+  on('paste', (e) => { if (!e.isTrusted) return; const t = e.clipboardData && e.clipboardData.getData('text'); if (t && t.length <= ${MAX_TEXT}) send({ t: 'text', text: t }); });
+  let st; on('scroll', (e) => { if (!e.isTrusted || e.target !== document) return; clearT(st); st = setT(() => send({ t: 'scroll', x: scrollX, y: scrollY }), 80); });
+  const drain = () => { const out = q; q = []; return stringify(out); };
+  drain.dispose = () => { for (const [t, f] of subs.splice(0)) removeEventListener(t, f, true); q = []; };
+  globalThis[hn] = drain;
+  return true;
 })()`;
+}
+
+/** Expression evaluated in our isolated world: drains the queue; null when the hook is missing (world was reset). */
+export function drainExpression(hook: string): string {
+  return `(() => { const f = globalThis[${JSON.stringify(hook)}]; return typeof f === 'function' ? f() : null; })()`;
 }
 
 /** Only http(s) and about:blank may be replayed on followers. */
@@ -162,18 +174,24 @@ export class Synchronizer {
   private queue: Promise<void> = Promise.resolve();
   private lastNav?: string;
   private viewport = new Map<string, { w: number; h: number } | null>();
-  readonly binding: string;
-  /** Name of the isolated world that hosts the capture script and the only binding. */
+  /** Name of the in-world hook global (random per session). */
+  readonly hook: string;
+  /** Name of the isolated world that hosts the capture script (random per session). */
   readonly worldName: string;
   replayed = 0;
-  /** Our isolated-world execution contexts of the master page: contextId -> frameId. */
-  private contexts = new Map<number, string>();
+  /** Execution context id of OUR isolated world in the master's main frame (returned by Page.createIsolatedWorld); undefined = must re-create. */
+  private contextId?: number;
   private mainFrameId?: string;
+  private timer?: ReturnType<typeof setTimeout>;
+  private pollChain: Promise<void> = Promise.resolve();
+  private readonly pollMs: number;
 
   constructor(private readonly o: SynchronizerOptions) {
     this.followers = [...o.followers];
-    this.binding = o.bindingName ?? '__abx_' + randomBytes(12).toString('hex');
+    this.hook = o.hookName ?? '__abx_' + randomBytes(12).toString('hex');
     this.worldName = '__abxw_' + randomBytes(12).toString('hex');
+    const p = o.pollIntervalMs ?? 150;
+    this.pollMs = Number.isFinite(p) ? Math.min(2000, Math.max(5, p)) : 150;
   }
 
   get isRunning() { return this.running; }
@@ -184,48 +202,69 @@ export class Synchronizer {
     const m = this.o.master.page;
     this.running = true;
     this.offs.push(
-      m.on('Runtime.bindingCalled', (p) => {
-        if (!p || p.name !== this.binding || typeof p.payload !== 'string' || p.payload.length > MAX_PAYLOAD) return;
-        // Only OUR isolated world of the main frame may drive followers: drop the page's main world, sub-frames and any other world.
-        if (typeof p.executionContextId !== 'number' || this.mainFrameId === undefined) return;
-        if (this.contexts.get(p.executionContextId) !== this.mainFrameId) return;
-        let ev: SyncEvent | null;
-        try { ev = parseSyncEvent(JSON.parse(p.payload)); } catch { return; }
-        if (ev) this.dispatch(ev);
-      }),
-      m.on('Runtime.executionContextCreated', (p) => {
-        const c = p?.context;
-        if (c && typeof c.id === 'number' && c.name === this.worldName && c.auxData?.isDefault !== true && c.auxData?.type === 'isolated' && typeof c.auxData.frameId === 'string') this.contexts.set(c.id, c.auxData.frameId);
-      }),
-      m.on('Runtime.executionContextDestroyed', (p) => { this.contexts.delete(p?.executionContextId); }),
-      m.on('Runtime.executionContextsCleared', () => { this.contexts.clear(); }),
       m.on('Page.frameNavigated', (p) => {
         const f = p.frame;
-        if (f && !f.parentId && typeof f.id === 'string') this.mainFrameId = f.id;
+        if (f && !f.parentId && typeof f.id === 'string') { this.mainFrameId = f.id; this.contextId = undefined; void this.pollNow(); }
         if (!f || f.parentId || !f.url || f.url === 'about:blank' || f.url === this.lastNav) return;
         this.lastNav = f.url;
         this.dispatch({ t: 'navigate', url: f.url });
       }),
     );
     await m.send('Page.enable');
-    try { const t = await m.send('Page.getFrameTree'); const id = t?.frameTree?.frame?.id; if (typeof id === 'string') this.mainFrameId = id; } catch { /* fail closed: unknown main frame -> events dropped */ }
-    await m.send('Runtime.enable');
-    // The binding exists ONLY in contexts named worldName (the isolated world), never in the page's main world.
-    await m.send('Runtime.addBinding', { name: this.binding, executionContextName: this.worldName });
-    const source = captureScript(this.binding);
-    await m.send('Page.addScriptToEvaluateOnNewDocument', { source, worldName: this.worldName });
-    // Already-loaded document: create the isolated world now and install there (page code never sees it).
-    if (this.mainFrameId !== undefined) {
-      const w = await m.send('Page.createIsolatedWorld', { frameId: this.mainFrameId, worldName: this.worldName });
-      if (typeof w?.executionContextId === 'number') await m.send('Runtime.evaluate', { expression: source, contextId: w.executionContextId });
-    }
+    try { const t = await m.send('Page.getFrameTree'); const id = t?.frameTree?.frame?.id; if (typeof id === 'string') this.mainFrameId = id; } catch { /* fail closed: unknown main frame -> nothing captured */ }
+    // Never switch on the Runtime/Console domains (page-detectable): Runtime.evaluate with an explicit contextId needs neither.
+    await this.pollNow();
+    this.schedule();
   }
 
   async stop(): Promise<void> {
     if (!this.running) return;
     this.running = false;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
     for (const off of this.offs.splice(0)) off();
-    await this.o.master.page.send('Runtime.removeBinding', { name: this.binding }).catch(() => undefined);
+    await this.pollChain;
+    const id = this.contextId; this.contextId = undefined;
+    const h = JSON.stringify(this.hook);
+    if (id !== undefined) await this.o.master.page.send('Runtime.evaluate', { expression: `(() => { const f = globalThis[${h}]; if (typeof f === 'function') { try { f.dispose(); } catch (e) {} delete globalThis[${h}]; } })()`, contextId: id }).catch(() => undefined);
+  }
+
+  private schedule() {
+    if (!this.running) return;
+    this.timer = setTimeout(() => { void this.pollNow().finally(() => this.schedule()); }, this.pollMs);
+    (this.timer as { unref?: () => void }).unref?.();
+  }
+
+  /** Serialised: (re)create our isolated world if needed, then drain its queue. */
+  private pollNow(): Promise<void> {
+    this.pollChain = this.pollChain.then(() => this.pollOnce()).catch(() => undefined);
+    return this.pollChain;
+  }
+
+  private async pollOnce() {
+    if (!this.running) return;
+    const m = this.o.master.page;
+    try {
+      if (this.contextId === undefined) {
+        if (this.mainFrameId === undefined) return; // fail closed
+        const w = await m.send('Page.createIsolatedWorld', { frameId: this.mainFrameId, worldName: this.worldName, grantUniveralAccess: false });
+        if (typeof w?.executionContextId !== 'number') return;
+        const r = await m.send('Runtime.evaluate', { expression: captureScript(this.hook), contextId: w.executionContextId });
+        if (r?.exceptionDetails) return;
+        this.contextId = w.executionContextId;
+      }
+      const ctx = this.contextId;
+      const r = await m.send('Runtime.evaluate', { expression: drainExpression(this.hook), contextId: ctx, returnByValue: true });
+      const v = r?.result?.value;
+      if (r?.exceptionDetails || typeof v !== 'string') { if (this.contextId === ctx) this.contextId = undefined; return; } // stale/reset world: re-create next time
+      if (v.length > MAX_DRAIN) return;
+      let arr: unknown;
+      try { arr = JSON.parse(v); } catch { return; }
+      if (!Array.isArray(arr)) return;
+      for (const raw of arr.slice(0, MAX_QUEUE)) { const ev = parseSyncEvent(raw); if (ev) this.dispatch(ev); }
+    } catch {
+      this.contextId = undefined; // evaluate failed (navigation / destroyed context): re-create the world
+    }
   }
 
   pause() { this.paused = true; }
