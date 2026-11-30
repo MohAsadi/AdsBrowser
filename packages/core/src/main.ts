@@ -26,7 +26,7 @@
 import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import { ProfileStore } from './store/profileStore.js';
-import { FingerprintChromiumAdapter } from './engine/fingerprintChromium.js';
+import { FingerprintChromiumAdapter, engineVersionFromPath } from './engine/fingerprintChromium.js';
 import { StockChromiumAdapter } from './engine/stockChromium.js';
 import { createGeoLookup } from './proxy/index.js';
 import { EnginePinner } from './launcher/enginePin.js';
@@ -74,7 +74,14 @@ async function main() {
   const disableSpoofing = (process.env.ABX_DISABLE_SPOOFING ?? '').split(',').map((x) => x.trim()).filter(Boolean);
   const badSpoof = disableSpoofing.filter((x) => !spoofAllowed.has(x));
   if (badSpoof.length) { console.error(`ABX_DISABLE_SPOOFING: unknown value(s) ${badSpoof.join(',')}; allowed: ${[...spoofAllowed].join(',')}`); process.exit(2); }
-  if (disableSpoofing.length) console.warn(`[abx] engine spoofing DISABLED for: ${disableSpoofing.join(',')} (diagnostics only; these surfaces expose the real hardware)`);
+  // KNOWN ENGINE BUG (verified live 2026-11-30, scripts/engine-canvas-repro.mjs): fingerprint-chromium 150.0.7871.186 freezes the page
+  // forever on canvas fillText + toDataURL/getImageData whenever --fingerprint is set, which would hang any real site that draws canvas
+  // text. Until another release is adopted, canvas spoofing is turned OFF for exactly that build (the real canvas fingerprint is then
+  // exposed). Opt out of this workaround with ABX_ENGINE_KNOWN_ISSUES=0 (pages drawing canvas text will then freeze).
+  if (engineName !== 'stock' && process.env.ABX_ENGINE_KNOWN_ISSUES !== '0' && enginePath && engineVersionFromPath(enginePath) === '150.0.7871.186' && !disableSpoofing.includes('canvas')) {
+    disableSpoofing.push('canvas');
+    console.warn('[abx] KNOWN ENGINE BUG in fingerprint-chromium 150.0.7871.186: canvas spoofing auto-DISABLED (it hangs pages on canvas text readback). Canvas exposes the real hardware. ABX_ENGINE_KNOWN_ISSUES=0 forces it back on.');
+  } else if (disableSpoofing.length) console.warn(`[abx] engine spoofing DISABLED for: ${disableSpoofing.join(',')} (diagnostics only; these surfaces expose the real hardware)`);
   const adapter = engineName === 'stock' ? new StockChromiumAdapter(enginePath || undefined) : new FingerprintChromiumAdapter(enginePath, { disableSpoofing });
   if (engineName === 'stock') console.warn('[abx] STOCK engine: isolation, proxy and automation only. NO fingerprint spoofing (stock Chrome ignores it).');
   // Geo-sync is ON by default for proxied profiles: the exit IP is looked up THROUGH the proxy (ipwho.is + ipapi.co over HTTPS,
