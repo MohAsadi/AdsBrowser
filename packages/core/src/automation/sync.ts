@@ -66,22 +66,28 @@ const KEY_CODES: Record<string, number> = {
   Home: 36, End: 35, PageUp: 33, PageDown: 34,
 };
 
+/**
+ * Capture script. It runs ONLY in an ISOLATED WORLD (never the page's main world): isolated-world globals/prototypes cannot be
+ * overridden or observed by page scripts, and the binding is exposed to that world alone (Runtime.addBinding executionContextName),
+ * so a hostile master page can neither steal the binding nor poison JSON.stringify & co. Every builtin is captured in the closure
+ * at install time. DOM listeners still receive the real (isTrusted) input events.
+ */
 export function captureScript(binding: string): string {
   return `(() => {
-  const flag = ${JSON.stringify(binding + '_i')};
-  if (window[flag]) return;
   const bn = ${JSON.stringify(binding)};
+  const flag = bn + '_i';
+  if (window[flag]) return;
   const fn = window[bn];
   if (typeof fn !== 'function') return;
-  try { Object.defineProperty(window, flag, { value: true }); } catch (e) { return; }
-  try { delete window[bn]; } catch (e) {}
+  window[flag] = true;
+  const stringify = JSON.stringify.bind(JSON), setT = setTimeout, clearT = clearTimeout, esc = CSS.escape.bind(CSS);
   const special = ${JSON.stringify(Object.keys(KEY_CODES))};
-  const send = (o) => { try { fn(JSON.stringify(o)); } catch (e) {} };
+  const send = (o) => { try { fn(stringify(o)); } catch (e) {} };
   const cssPath = (el) => {
     const parts = [];
     for (let n = el; n && n.nodeType === 1 && n !== document.documentElement; n = n.parentElement) {
       let i = 1; for (let s = n.previousElementSibling; s; s = s.previousElementSibling) if (s.localName === n.localName) i++;
-      parts.unshift(CSS.escape(n.localName) + ':nth-of-type(' + i + ')');
+      parts.unshift(esc(n.localName) + ':nth-of-type(' + i + ')');
       if (parts.length > 40) return null;
     }
     return 'html > ' + parts.join(' > ');
@@ -104,7 +110,7 @@ export function captureScript(binding: string): string {
     else if (special.includes(e.key)) send({ t: 'key', key: e.key, code: e.code });
   }, true);
   addEventListener('paste', (e) => { if (!e.isTrusted) return; const t = e.clipboardData && e.clipboardData.getData('text'); if (t && t.length <= ${MAX_TEXT}) send({ t: 'text', text: t }); }, true);
-  let st; addEventListener('scroll', (e) => { if (!e.isTrusted || e.target !== document) return; clearTimeout(st); st = setTimeout(() => send({ t: 'scroll', x: scrollX, y: scrollY }), 80); }, true);
+  let st; addEventListener('scroll', (e) => { if (!e.isTrusted || e.target !== document) return; clearT(st); st = setT(() => send({ t: 'scroll', x: scrollX, y: scrollY }), 80); }, true);
 })()`;
 }
 
@@ -157,14 +163,17 @@ export class Synchronizer {
   private lastNav?: string;
   private viewport = new Map<string, { w: number; h: number } | null>();
   readonly binding: string;
+  /** Name of the isolated world that hosts the capture script and the only binding. */
+  readonly worldName: string;
   replayed = 0;
-  /** Default-world execution contexts of the master page: contextId -> frameId. */
+  /** Our isolated-world execution contexts of the master page: contextId -> frameId. */
   private contexts = new Map<number, string>();
   private mainFrameId?: string;
 
   constructor(private readonly o: SynchronizerOptions) {
     this.followers = [...o.followers];
     this.binding = o.bindingName ?? '__abx_' + randomBytes(12).toString('hex');
+    this.worldName = '__abxw_' + randomBytes(12).toString('hex');
   }
 
   get isRunning() { return this.running; }
@@ -177,7 +186,7 @@ export class Synchronizer {
     this.offs.push(
       m.on('Runtime.bindingCalled', (p) => {
         if (!p || p.name !== this.binding || typeof p.payload !== 'string' || p.payload.length > MAX_PAYLOAD) return;
-        // Only the main frame's default (page) world may drive followers: drop sub-frames and isolated worlds.
+        // Only OUR isolated world of the main frame may drive followers: drop the page's main world, sub-frames and any other world.
         if (typeof p.executionContextId !== 'number' || this.mainFrameId === undefined) return;
         if (this.contexts.get(p.executionContextId) !== this.mainFrameId) return;
         let ev: SyncEvent | null;
@@ -186,7 +195,7 @@ export class Synchronizer {
       }),
       m.on('Runtime.executionContextCreated', (p) => {
         const c = p?.context;
-        if (c && typeof c.id === 'number' && c.auxData?.isDefault === true && typeof c.auxData.frameId === 'string') this.contexts.set(c.id, c.auxData.frameId);
+        if (c && typeof c.id === 'number' && c.name === this.worldName && c.auxData?.isDefault !== true && c.auxData?.type === 'isolated' && typeof c.auxData.frameId === 'string') this.contexts.set(c.id, c.auxData.frameId);
       }),
       m.on('Runtime.executionContextDestroyed', (p) => { this.contexts.delete(p?.executionContextId); }),
       m.on('Runtime.executionContextsCleared', () => { this.contexts.clear(); }),
@@ -201,10 +210,15 @@ export class Synchronizer {
     await m.send('Page.enable');
     try { const t = await m.send('Page.getFrameTree'); const id = t?.frameTree?.frame?.id; if (typeof id === 'string') this.mainFrameId = id; } catch { /* fail closed: unknown main frame -> events dropped */ }
     await m.send('Runtime.enable');
-    await m.send('Runtime.addBinding', { name: this.binding });
+    // The binding exists ONLY in contexts named worldName (the isolated world), never in the page's main world.
+    await m.send('Runtime.addBinding', { name: this.binding, executionContextName: this.worldName });
     const source = captureScript(this.binding);
-    await m.send('Page.addScriptToEvaluateOnNewDocument', { source });
-    await m.send('Runtime.evaluate', { expression: source });
+    await m.send('Page.addScriptToEvaluateOnNewDocument', { source, worldName: this.worldName });
+    // Already-loaded document: create the isolated world now and install there (page code never sees it).
+    if (this.mainFrameId !== undefined) {
+      const w = await m.send('Page.createIsolatedWorld', { frameId: this.mainFrameId, worldName: this.worldName });
+      if (typeof w?.executionContextId === 'number') await m.send('Runtime.evaluate', { expression: source, contextId: w.executionContextId });
+    }
   }
 
   async stop(): Promise<void> {
@@ -269,7 +283,7 @@ export class Synchronizer {
     const p = f.page;
     switch (ev.t) {
       case 'navigate':
-        await p.send('Page.navigate', { url: ev.url });
+        await p.send('Page.navigate', { url: ev.url === 'about:blank' ? ev.url : new URL(ev.url).href }); // normalised: no parser differential
         this.viewport.delete(f.id);
         return;
       case 'click': {

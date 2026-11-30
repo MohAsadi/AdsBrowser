@@ -32,7 +32,24 @@ interface XmlHandlers {
 
 const ENT: Record<string, string> = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" };
 
+// eslint-disable-next-line no-control-regex
+const BAD_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f﷐-﷯￾￿]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
+/**
+ * Reject control characters (C0 except tab/LF/CR, DEL, C1), lone surrogates and noncharacters in decoded text.
+ * Applied to every decoded text path: literal text, CDATA, attributes, numeric references and Excel `_xHHHH_` escapes.
+ */
+export function assertCleanText(s: string): string {
+  if (BAD_CHARS.test(s)) throw new XlsxError('Invalid character in text (control character, lone surrogate or noncharacter)');
+  if (/[\ud800-\udfff]/.test(s)) for (const ch of s) { const cp = ch.codePointAt(0)!; if (cp > 0xffff && (cp & 0xfffe) === 0xfffe) throw new XlsxError('Invalid character in text (noncharacter)'); }
+  return s;
+}
+
 function decodeEntities(s: string): string {
+  return assertCleanText(decodeEntitiesRaw(s));
+}
+
+function decodeEntitiesRaw(s: string): string {
   if (!s.includes('&')) return s;
   if (/&(?![^;&\s]{1,12};)/.test(s)) throw new XlsxError('Malformed XML entity');
   return s.replace(/&([^;&\s]{1,12});/g, (_m, e: string) => {
@@ -40,7 +57,7 @@ function decodeEntities(s: string): string {
     const m = /^#(?:x([0-9a-fA-F]{1,6})|([0-9]{1,7}))$/.exec(e);
     if (m) {
       const cp = m[1] ? parseInt(m[1], 16) : parseInt(m[2]!, 10);
-      if (cp > 0x10ffff || (cp < 0x20 && cp !== 9 && cp !== 10 && cp !== 13) || (cp >= 0xd800 && cp <= 0xdfff)) throw new XlsxError('Invalid character reference');
+      if (cp > 0x10ffff || (cp < 0x20 && cp !== 9 && cp !== 10 && cp !== 13) || (cp >= 0x7f && cp <= 0x9f) || (cp >= 0xd800 && cp <= 0xdfff)) throw new XlsxError('Invalid character reference');
       return String.fromCodePoint(cp);
     }
     throw new XlsxError('Unknown XML entity (custom entities are not supported)');
@@ -71,7 +88,7 @@ export function parseXml(xml: string, h: XmlHandlers, maxDepth: number = XLSX_LI
     if (xml.startsWith('<![CDATA[', lt)) {
       const e = xml.indexOf(']]>', lt + 9); if (e < 0) throw new XlsxError('Malformed XML (unterminated CDATA)');
       if (depth === 0) throw new XlsxError('Malformed XML (CDATA outside root)');
-      h.text(xml.slice(lt + 9, e)); i = e + 3; continue;
+      h.text(assertCleanText(xml.slice(lt + 9, e))); i = e + 3; continue;
     }
     if (xml.startsWith('<!', lt)) throw new XlsxError('DOCTYPE / entity declarations are not allowed');
     if (xml.startsWith('<?', lt)) {
@@ -127,7 +144,7 @@ const attr = (a: Record<string, string>, k: string): string | undefined => {
 };
 
 /** Excel escapes control chars as _xHHHH_. */
-const unescapeX = (s: string) => (s.includes('_x') ? s.replace(/_x([0-9A-Fa-f]{4})_/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16))) : s);
+const unescapeX = (s: string) => assertCleanText(s.includes('_x') ? s.replace(/_x([0-9A-Fa-f]{4})_/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16))) : s);
 
 // ---------- parts ----------
 

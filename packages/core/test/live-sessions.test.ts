@@ -38,7 +38,7 @@ d('live: session bundles (export includeData -> import into a fresh store -> sta
   for (const vaulted of [true, false]) {
     it(`${vaulted ? 'vaulted' : 'plain'} source profile: cookie + localStorage travel through the bundle`, async () => {
       const COOKIE = `SID-${vaulted ? 'v' : 'p'}-0a1b2c3d4e5f6071`, LS = `AUTH-${vaulted ? 'v' : 'p'}-9988776655aa`;
-      const src = await startVaultStack(); stacks.push(src);
+      const src = await startVaultStack({ exportDir: tmp }); stacks.push(src);
       const id = await src.newProfile('sess-src', 41, { notes: 'n' });
       if (vaulted) expect((await src.call('POST', `/profiles/${id}/vault`, { enabled: true })).s).toBe(200);
       const info = await src.start(id);
@@ -56,7 +56,7 @@ d('live: session bundles (export includeData -> import into a fresh store -> sta
       expect((await src.call('POST', '/export-sessions', { ids: [id], password: PW, path: out, includeData: true })).s).toBe(409); // no silent overwrite
 
       // fresh store, fresh data dir, different master password
-      const dst = await startVaultStack({ password: 'another-master-pw' }); stacks.push(dst);
+      const dst = await startVaultStack({ exportDir: tmp, password: 'another-master-pw' }); stacks.push(dst);
       const bad = await dst.call('POST', '/import-sessions', { path: out, password: 'wrong-password-x' });
       expect(bad.s).toBeGreaterThanOrEqual(400);
       expect(dst.store.list().length).toBe(0);                         // wrong password imports nothing

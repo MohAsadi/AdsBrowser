@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { resolve as resolvePath } from 'node:path';
 import { ApiClient, ApiError, DEFAULT_URL, redact } from './client.js';
 
 export interface CliOut { write(s: string): void; error(s: string): void }
@@ -52,6 +53,11 @@ const HELP = [
   '  history [--profile ID] [--action a,b] [--user U] [--from MS] [--to MS] [--limit N]',
   '  bundle export --ids a,b --out F      (password: env ABX_BUNDLE_PASSWORD or --password-file F; --out refuses to overwrite unless --overwrite)',
   '  bundle import --file F',
+  '  vault status | enable <id> | disable <id> | follow-global <id> | global on|off     (profile must be stopped; encrypts its browser data at rest)',
+  '  sessions export --ids a,b --file F.abxs [--include-data] [--max-mb N] [--oversize error|skip] [--overwrite]',
+  '                  (profiles must be stopped; --file is written by the API server and must end in .abxs; password: env ABX_BUNDLE_PASSWORD or --password-file F)',
+  '  sessions import --file F.abxs        (same password rules)',
+  '  store upgrade-kdf                    (master password: env ABX_PASSWORD or --password-file F; keeps a store.db.scrypt-backup)',
   '  robot <id> (--sites a,b | --sites-file F) [--fraction all|half|third|random|0.5] [--dwell-min MS --dwell-max MS]',
   '              [--block-media] [--accept-consent] [--no-scroll] [--no-shuffle] [--timeout MS]',
   '  workflow <id> --file W.json [--timeout MS]',
@@ -73,7 +79,7 @@ const HELP = [
 ].join('\n');
 
 interface Parsed { pos: string[]; flags: Record<string, string | true> }
-const BOOL_FLAGS = new Set(['json', 'headless', 'trash', 'help', 'only-working', 'block-media', 'accept-consent', 'no-scroll', 'no-shuffle', 'dry-run', 'remove', 'verify', 'start', 'allow-remote', 'overwrite']);
+const BOOL_FLAGS = new Set(['json', 'headless', 'trash', 'help', 'only-working', 'block-media', 'accept-consent', 'no-scroll', 'no-shuffle', 'dry-run', 'remove', 'verify', 'start', 'allow-remote', 'overwrite', 'include-data']);
 /** Flags whose value is a secret: also accepted as --<name>-file F, or '-' for stdin. */
 const SECRET_FLAGS = new Set(['key', 'password', 'old', 'new', 'token', 'change-url']);
 const LOOPBACK = /^(localhost|127(?:\.\d{1,3}){3}|::1)$/i;
@@ -204,7 +210,7 @@ export async function runCli(argv: string[], ctx: CliEnv = {}): Promise<number> 
     };
 
     if (cmd === 'status') {
-      emit(await client.status(), (d) => `ok=${d.ok} engine=${d.engine} running=${d.running}`);
+      emit(await client.status(), (d) => `ok=${d.ok} engine=${d.engine} running=${d.running}${d.kdf ? ` kdf=${d.kdf}` : ''}`);
     } else if (cmd === 'profiles') {
       switch (sub) {
         case 'list': emit(await client.listProfiles({ trash: flags.trash === true }), (d) => d.map(line).join('\n') || '(no profiles)'); break;
@@ -405,6 +411,35 @@ export async function runCli(argv: string[], ctx: CliEnv = {}): Promise<number> 
       } else if (sub === 'import') {
         emit(await client.importBundle({ bundle: readText(flags).trim(), password: bundlePassword() }), (d) => `imported ${d.created.length}, errors ${d.errors.length}`);
       } else throw new UsageError(`Unknown bundle subcommand: ${sub ?? '(none)'}`);
+    } else if (cmd === 'vault') {
+      const vline = (p: any) => `${p.id}\t${p.enabled ? 'vault on' : 'vault off'}${p.explicit === null ? ' (global)' : ''}\t${p.sealed ? `sealed ${p.sealedBytes}B` : 'not sealed'}${p.open ? '\topen' : ''}`;
+      if (sub === 'status') emit(await client.vaultStatus(), (d) => [`global: ${d.global ? 'on' : 'off'}`, ...d.profiles.map(vline), ...d.needsAttention.map((n: any) => `NEEDS ATTENTION ${n.id}: ${n.reason}`)].join('\n'));
+      else if (sub === 'enable' || sub === 'disable' || sub === 'follow-global') {
+        const en = sub === 'enable' ? true : sub === 'disable' ? false : null;
+        emit(await client.setProfileVault(need(2), en), (d) => `vault ${vline(d)}`);
+      } else if (sub === 'global') {
+        const v = need(2);
+        if (v !== 'on' && v !== 'off') throw new UsageError('vault global expects on|off');
+        emit(await client.setVaultGlobal(v === 'on'), (d) => `global vault: ${d.global ? 'on' : 'off'}`);
+      } else throw new UsageError(`Unknown vault subcommand: ${sub ?? '(none)'}`);
+    } else if (cmd === 'sessions') {
+      if (sub === 'export') {
+        const ids = str(flags, 'ids'); if (!ids) throw new UsageError('--ids is required');
+        const file = str(flags, 'file'); if (!file) throw new UsageError('--file is required');
+        const body: Record<string, unknown> = { ids: csv(ids), path: resolvePath(file), password: bundlePassword(), includeData: flags['include-data'] === true };
+        const mb = str(flags, 'max-mb'); if (mb !== undefined) { if (!/^\d+$/.test(mb)) throw new UsageError('--max-mb must be a whole number'); body.maxMBPerProfile = Number(mb); }
+        const ov = str(flags, 'oversize'); if (ov !== undefined) { if (ov !== 'error' && ov !== 'skip') throw new UsageError('--oversize must be error|skip'); body.oversize = ov; }
+        if (flags.overwrite === true) body.overwrite = true;
+        emit(await client.exportSessions(body), (d) => [`exported ${d.profiles} profile(s) (${d.withData.length} with browser data, ${d.bytes} bytes) to ${d.path}`, ...d.skipped.map((x: any) => `  skipped ${x.id}: ${x.reason}`)].join('\n'));
+      } else if (sub === 'import') {
+        const file = str(flags, 'file'); if (!file) throw new UsageError('--file is required');
+        emit(await client.importSessions({ path: resolvePath(file), password: bundlePassword() }), (d) => [`imported ${d.created.length}, errors ${d.errors.length}`, ...d.created.map((c: any) => `  ${c.id}\t${c.name}${c.dataRestored ? '\t(data restored)' : ''}`), ...d.errors.map((e: any) => `  ${e.sourceId}: ${e.message}`)].join('\n'));
+      } else throw new UsageError(`Unknown sessions subcommand: ${sub ?? '(none)'}`);
+    } else if (cmd === 'store') {
+      if (sub !== 'upgrade-kdf') throw new UsageError(`Unknown store subcommand: ${sub ?? '(none)'}`);
+      const pw = secret('password', ['ABX_PASSWORD']);
+      if (!pw) throw new UsageError('Master password required: set ABX_PASSWORD or pass --password-file');
+      emit(await client.upgradeKdf(pw), (d) => (d.upgraded ? `upgraded to ${d.kdf}${d.backup ? ` (backup: ${d.backup})` : ''}` : `already ${d.kdf}`));
     } else if (cmd === 'robot') {
       const id = need(1);
       const sitesFile = str(flags, 'sites-file');

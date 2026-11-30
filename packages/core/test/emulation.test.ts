@@ -70,7 +70,7 @@ describe('applyEmulation (fake client)', () => {
       async send(method: string, _p?: any, sid?: string) {
         calls.push([method, sid]);
         if (method === 'Target.setAutoAttach' && !sid) {
-          setTimeout(() => handlers.forEach((h) => h({ sessionId: 'S1', targetInfo: { type: 'page' }, waitingForDebugger: true })), 0);
+          setTimeout(() => handlers.forEach((h) => h({ sessionId: 'S1', targetInfo: { targetId: 'T1', type: 'page' }, waitingForDebugger: true })), 0);
         }
         if (failOn && method === failOn) throw new Error('boom');
         return {};
@@ -90,11 +90,13 @@ describe('applyEmulation (fake client)', () => {
     expect(names).toContain('Target.setAutoAttach');
     expect(calls.some(([m, s]) => m === 'Browser.grantPermissions' && !s)).toBe(true);
   });
-  it('reports failures but still resumes the target', async () => {
+  it('reports failures and fails the target closed (closed, not resumed un-emulated)', async () => {
     const { calls, client } = fake('Emulation.setTimezoneOverride');
     const h = await applyEmulation(client, fpOf());
     expect(h.failures.some((f) => f.includes('setTimezoneOverride'))).toBe(true);
-    expect(calls.map(([m]) => m)).toContain('Runtime.runIfWaitingForDebugger');
+    expect(h.failureCount).toBe(1);
+    expect(calls.map(([m]) => m)).toContain('Target.closeTarget');
+    expect(calls.filter(([, s]) => s === 'S1').map(([m]) => m)).not.toContain('Runtime.runIfWaitingForDebugger');
   });
 });
 

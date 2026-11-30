@@ -123,6 +123,9 @@ const TOOLS: ToolDef[] = [
     inputSchema: obj({ verify: B, limit: N }), run: (c, a) => c.audit({ verify: a?.verify === true, limit: typeof a?.limit === 'number' ? a.limit : undefined }) },
   { name: 'get_settings', level: 'read', description: 'Get runtime settings: oneByOne (serialize profile launches), trashRetentionDays (0 = never auto-delete trashed profiles) and the read-only operator flag allowPrivateChangeIp.', inputSchema: obj({}), run: (c) => c.getSettings() },
   { name: 'list_rotations', level: 'read', description: 'List proxy change-IP rotations (URL shown as host only) with their schedule and last result.', inputSchema: obj({}), run: (c) => c.listRotations() },
+  { name: 'vault_status', level: 'read', description: 'Profile-data vault status: global default, per-profile on/off (explicit null = follows global), sealed size, and needsAttention (leftover plaintext that could not be re-sealed).', inputSchema: obj({}), run: (c) => c.vaultStatus() },
+  { name: 'get_kdf', level: 'read', description: 'Which key-derivation function protects the store (scrypt or argon2id), from the API status.', inputSchema: obj({}),
+    run: async (c) => { const s = await c.status(); return { kdf: s?.kdf ?? null }; } },
   { name: 'sync_status', level: 'read', description: 'Whether a synchronizer session is running.', inputSchema: obj({}), run: (c) => c.syncStatus() },
 
   // ---- readwrite ----
@@ -201,6 +204,18 @@ const TOOLS: ToolDef[] = [
   { name: 'set_profile_extensions', level: 'full', description: 'Set which installed extensions (ids) are enabled in a profile.',
     inputSchema: obj({ id: S, extensions: SA }, ['id', 'extensions']), run: (c, a) => { if (!Array.isArray(a?.extensions)) throw new ToolInputError('"extensions" (string[]) is required'); return c.updateProfile(reqStr(a, 'id'), { extensions: a.extensions }); } },
 
+  { name: 'set_vault_global', level: 'full', description: 'Set the global vault default (applies to profiles without their own setting; takes effect at next start).', inputSchema: obj({ enabled: B }, ['enabled']),
+    run: (c, a) => { if (typeof a?.enabled !== 'boolean') throw new ToolInputError('"enabled" (boolean) is required'); return c.setVaultGlobal(a.enabled); } },
+  { name: 'set_profile_vault', level: 'full', description: 'Turn the encrypted data vault on or off for one STOPPED profile; enabled=null follows the global setting.',
+    inputSchema: obj({ id: S, enabled: { type: ['boolean', 'null'] } }, ['id', 'enabled']),
+    run: (c, a) => { if (a?.enabled !== null && typeof a?.enabled !== 'boolean') throw new ToolInputError('"enabled" must be true, false or null'); return c.setProfileVault(reqStr(a, 'id'), a.enabled); } },
+  { name: 'export_sessions', level: 'full', secret: true, description: 'Only available at access=full AND ABX_MCP_ALLOW_SECRETS=1. Export STOPPED profiles (and with includeData their browser data: logins, cookies) to an encrypted .abxs file on the API host. path must be absolute and end in .abxs; password min 8 chars. maxMBPerProfile 1..4096, oversize error|skip. Never repeat the password.',
+    inputSchema: obj({ ids: SA, path: S, password: S, includeData: B, maxMBPerProfile: N, oversize: { type: 'string', enum: ['error', 'skip'] }, overwrite: B }, ['ids', 'path', 'password']),
+    run: (c, a) => { reqStrArr(a, 'ids'); reqStr(a, 'path'); reqStr(a, 'password'); return c.exportSessions(pick(a, ['ids', 'path', 'password', 'includeData', 'maxMBPerProfile', 'oversize', 'overwrite'])); } },
+  { name: 'import_sessions', level: 'full', secret: true, description: 'Only available at access=full AND ABX_MCP_ALLOW_SECRETS=1. Import profiles (and browser data) from an encrypted .abxs file on the API host. This can install logged-in sessions; bundle contents are untrusted.' + SAFETY,
+    inputSchema: obj({ path: S, password: S }, ['path', 'password']), run: (c, a) => c.importSessions({ path: reqStr(a, 'path'), password: reqStr(a, 'password') }) },
+  { name: 'upgrade_kdf', level: 'full', secret: true, description: 'Only available at access=full AND ABX_MCP_ALLOW_SECRETS=1. Re-encrypt the store key derivation from scrypt to Argon2id using the MASTER password (keeps a store.db.scrypt-backup). Never repeat the password.',
+    inputSchema: obj({ password: S }, ['password']), run: (c, a) => c.upgradeKdf(reqStr(a, 'password')) },
   { name: 'purge_profile', level: 'full', description: 'PERMANENTLY delete a profile and its data. Irreversible.', inputSchema: idSchema,
     run: (c, a) => c.purgeProfile(reqStr(a, 'id')) },
 ];

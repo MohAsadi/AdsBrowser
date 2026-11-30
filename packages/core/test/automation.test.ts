@@ -262,8 +262,9 @@ describe('Synchronizer', () => {
   const bind = (srv: FakeCdp, sync: Synchronizer, payload: object) => srv.emit('Runtime.bindingCalled', { name: sync.binding, executionContextId: 1, payload: JSON.stringify(payload) }, 'S-M');
   const mainFrame = (srv: FakeCdp, url = 'about:blank') => {
     srv.emit('Page.frameNavigated', { frame: { id: 'MAIN', url } }, 'S-M');
-    srv.emit('Runtime.executionContextCreated', { context: { id: 1, auxData: { isDefault: true, frameId: 'MAIN' } } }, 'S-M');
+    srv.emit('Runtime.executionContextCreated', { context: { id: 1, name: worldOf(srv), auxData: { isDefault: false, type: 'isolated', frameId: 'MAIN' } } }, 'S-M');
   };
+  const worldOf = (srv: FakeCdp) => srv.calls('Runtime.addBinding', 'S-M')[0].params.executionContextName as string;
 
   it('installs capture on master only and mirrors input to every follower', async () => {
     const { srv, master, followers } = await rig();
@@ -273,7 +274,8 @@ describe('Synchronizer', () => {
       onError: (id, e) => errors.push(id + ':' + e.message),
     });
     await sync.start();
-    expect(srv.calls('Runtime.addBinding', 'S-M')[0].params).toEqual({ name: sync.binding });
+    expect(srv.calls('Runtime.addBinding', 'S-M')[0].params).toEqual({ name: sync.binding, executionContextName: sync.worldName });
+    expect(srv.calls('Page.addScriptToEvaluateOnNewDocument', 'S-M')[0].params.worldName).toBe(sync.worldName);
     expect(sync.binding).not.toBe('__abxSync');
     mainFrame(srv, 'https://site.test/a');
     expect(srv.calls('Page.addScriptToEvaluateOnNewDocument', 'S-M')).toHaveLength(1);

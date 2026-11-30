@@ -30,7 +30,7 @@ import { readXlsx, XlsxError } from '../data/xlsx.js';
 import { applyTemplate, TemplateError } from '../data/templates.js';
 import { MacroError } from '../data/macros.js';
 import { CookieParseError, parseCookies, serializeCookies, type CookieFormat } from '../data/cookies.js';
-import { BundleError, exportBundle, importBundle } from '../data/bundle.js';
+import { BundleError, exportBundleAsync, importBundleAsync } from '../data/bundle.js';
 import type { HistoryAction } from '../data/history.js';
 import {
   CdpClient, applyLayout, exportCookies, exportLocalStorage, importCookies, importLocalStorage, runCookieRobot, runWorkflow, Scheduler, Synchronizer, tileLayout,
@@ -207,9 +207,11 @@ export function createFeatures(deps: FeatureDeps) {
     }, signal));
   }
 
+  const RESERVED_DEVICE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$) *(\.|$)/i;
   const confinedWrite = async (p: string, data: Buffer) => {
     const rel = p.replace(/\\/g, '/');
     if (!/^\w[\w .-]{0,80}(\/\w[\w .-]{0,80}){0,3}\.(png|jpe?g)$/i.test(rel)) throw new Error('Screenshot path not allowed (use a relative path such as shots/a.png)');
+    if (rel.split('/').some((seg) => RESERVED_DEVICE.test(seg.normalize('NFKC')) || /[²³¹]/.test(seg.split('.')[0]) && /^(com|lpt)/i.test(seg))) throw new Error('Screenshot path not allowed');
     const full = resolve(shotDir, rel);
     if (!full.startsWith(shotDir + sep)) throw new Error('Screenshot path not allowed');
     await mkdir(resolve(full, '..'), { recursive: true });
@@ -569,7 +571,7 @@ export function createFeatures(deps: FeatureDeps) {
     const ids = profileIds(b, 'ids');
     const password = str(b, 'password', { min: 8, max: 256 })!;
     const profiles = ids.map((id) => { const p = store.get(id); if (!p) throw new HttpError(404, 'No such profile'); return p; });
-    const buf = await heavy(() => exportBundle(profiles, password));
+    const buf = await heavy(() => exportBundleAsync(profiles, password));
     send(res, 200, { bundle: buf.toString('base64'), profiles: profiles.length });
   }
 
@@ -580,7 +582,7 @@ export function createFeatures(deps: FeatureDeps) {
     if (!/^[A-Za-z0-9+/]+=*$/.test(text)) bad('bundle must be base64');
     const password = str(b, 'password', { min: 1, max: 256 })!;
     let contents;
-    try { contents = await heavy(() => importBundle(Buffer.from(text, 'base64'), password)); }
+    try { contents = await heavy(() => importBundleAsync(Buffer.from(text, 'base64'), password)); }
     catch (e) { if (e instanceof BundleError) bad(e.message); throw e; }
     if (contents.profiles.length > 1000) bad('Bundle has too many profiles');
     const names = nameSet();
@@ -817,10 +819,10 @@ export function createFeatures(deps: FeatureDeps) {
         if (b.newPassword !== undefined) bad('Use either remove or newPassword');
         if (store.isPasswordProtected(id)) {
           if (oldPassword === undefined) bad('oldPassword is required to remove the password');
-          store.removePassword(id, oldPassword!);
+          await store.removePasswordAsync(id, oldPassword!);
         }
       } else {
-        store.setPassword(id, str(b, 'newPassword', { min: 8, max: 256 })!, oldPassword);
+        await store.setPasswordAsync(id, str(b, 'newPassword', { min: 8, max: 256 })!, oldPassword);
       }
     } catch (e) {
       if (e instanceof ProfilePasswordError) { failed(id, req); throw new HttpError(403, 'Wrong profile password'); }

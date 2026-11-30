@@ -1,9 +1,16 @@
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
+import { createCipheriv, createDecipheriv, randomBytes, scrypt, scryptSync } from 'node:crypto';
 import { argon2id } from 'hash-wasm';
 
 /** Legacy / bundle KDF: scrypt (built into Node). Synchronous; kept for old stores, bundles and api-state. */
 export function deriveKey(password: string, salt: Buffer): Buffer {
   return scryptSync(password, salt, 32, { N: 2 ** 15, r: 8, p: 1, maxmem: 128 * 1024 * 1024 });
+}
+
+const SCRYPT_PARAMS = { N: 2 ** 15, r: 8, p: 1, maxmem: 128 * 1024 * 1024 };
+
+/** Non-blocking scrypt (libuv threadpool); same params and output as deriveKey(). */
+export function deriveKeyScryptAsync(password: string, salt: Buffer): Promise<Buffer> {
+  return new Promise<Buffer>((res, rej) => scrypt(password, salt, 32, SCRYPT_PARAMS, (e, k) => (e ? rej(e) : res(k))));
 }
 
 /** Argon2id parameters as stored in the store's `kdf` meta row. m is in KiB. */
@@ -42,7 +49,7 @@ export async function deriveKeyArgon2id(password: string, salt: Buffer, params: 
 
 /** Async entry point: Argon2id when params are given, otherwise legacy scrypt. */
 export async function deriveKeyAsync(password: string, salt: Buffer, params?: Argon2Params): Promise<Buffer> {
-  return params ? deriveKeyArgon2id(password, salt, params) : deriveKey(password, salt);
+  return params ? deriveKeyArgon2id(password, salt, params) : deriveKeyScryptAsync(password, salt);
 }
 
 export function encrypt(key: Buffer, plaintext: string): Buffer {

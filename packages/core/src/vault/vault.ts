@@ -10,12 +10,13 @@
  * run/<id>.opening dirs are half-finished decryptions of an intact sealed file and are discarded.
  */
 import { createHmac } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, openSync, fsyncSync, closeSync } from 'node:fs';
-import { mkdir, readdir, rename, rm, stat, unlink } from 'node:fs/promises';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, openSync, fsyncSync, closeSync, chmodSync, createReadStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { mkdir, readdir, readFile, rename, rm, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { decrypt, encrypt } from '../store/crypto.js';
 import { CACHE_EXCLUDES, DEFAULT_LIMITS, excludeDirs, secureRemove, tmpSibling } from './archive.js';
-import { sealDirToFile, unsealFileToDir } from './seal.js';
+import { decryptChunks, sealDirToFile, unsealFileToDir } from './seal.js';
 import { VaultError } from './errors.js';
 
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -31,6 +32,17 @@ export interface VaultOptions {
   /** Refuse to vault ephemeral/quick profiles etc. Returning false makes beforeStart return the plain dir. */
   eligible?: (id: string) => boolean;
   isRunning?: (id: string) => boolean;
+  /**
+   * True if the launcher is running OR starting this profile. Checked (under the per-profile lock) by setProfileEnabled,
+   * withData/replaceData so a start that has been requested but has not reached beforeStart yet cannot race a migration.
+   * NOT consulted by open()/beforeStart (the launcher's own start is "busy" by definition).
+   */
+  isBusy?: (id: string) => boolean;
+  /**
+   * recover() only: true if a live process still uses this run dir (e.g. a browser that survived a server restart).
+   * Such a dir is flagged and left untouched (never sealed or shredded under a live browser). Should fail closed (true on doubt).
+   */
+  isLive?: (runPath: string, id: string) => boolean | Promise<boolean>;
   /** Directory names (or "A/B" segment paths) not sealed. Default: browser caches. */
   exclude?: readonly string[];
   maxBytes?: number;
@@ -41,7 +53,7 @@ export interface VaultOptions {
 
 export interface SealResult { sealed: boolean; plaintextRemoved: boolean; bytes: number }
 export interface VaultProfileStatus { id: string; enabled: boolean; explicit: boolean | null; sealed: boolean; sealedBytes: number; open: boolean }
-export interface RecoverReport { resealed: string[]; failed: Array<{ id: string; error: string }>; discarded: string[] }
+export interface RecoverReport { resealed: string[]; failed: Array<{ id: string; error: string }>; discarded: string[]; live: string[]; migrations: string[] }
 
 interface Config { v: 1; global: boolean; profiles: Record<string, boolean> }
 
@@ -52,6 +64,8 @@ export class Vault {
   private cfg: Config;
   private readonly open_ = new Set<string>();
   private readonly flagged = new Map<string, string>();
+  /** run dirs recover() found in use by a live process: never sealed/removed/opened until the process is gone. */
+  private readonly live = new Set<string>();
   private readonly chains = new Map<string, Promise<unknown>>();
   private readonly excl: (rel: string, isDir: boolean) => boolean;
 
@@ -60,8 +74,9 @@ export class Vault {
     this.vdir = join(o.dataDir, 'vault');
     this.rdir = join(o.dataDir, 'run');
     this.cfgFile = join(this.vdir, 'config.bin');
-    mkdirSync(this.vdir, { recursive: true });
-    mkdirSync(this.rdir, { recursive: true });
+    mkdirSync(this.vdir, { recursive: true, mode: 0o700 });
+    mkdirSync(this.rdir, { recursive: true, mode: 0o700 });
+    for (const d of [this.vdir, this.rdir]) { try { chmodSync(d, 0o700); } catch { /* best effort (Windows ignores modes) */ } }
     this.excl = excludeDirs(o.exclude ?? CACHE_EXCLUDES);
     this.cfg = this.loadConfig();
   }
@@ -140,25 +155,37 @@ export class Vault {
   /** Make the profile's data available in plaintext and return the directory to use as user-data-dir. */
   open(id: string): Promise<string> {
     this.checkId(id);
-    return this.lock(id, async () => {
-      const run = this.runPath(id);
-      if (this.open_.has(id)) return run;
-      if (this.o.isRunning?.(id)) throw new VaultError('busy', 'Profile is running');
-      if (existsSync(run)) { // crash leftover that recover() has not handled: seal it first, never overwrite it
-        await this.sealLocked(id, true);
-        if (existsSync(run)) throw new VaultError('leftover', 'Plaintext leftover from an earlier run could not be sealed');
-      }
-      const opening = `${run}.opening`;
-      await this.rm(opening);
-      if (!this.sealedExists(id)) await this.migrateLocked(id);
-      if (this.sealedExists(id)) {
-        await this.unsealTo(id, opening); // throws (and cleans up) on wrong key / tamper: the profile must not silently start empty
-        await rename(opening, run);
-      } else await mkdir(run, { recursive: true });
-      this.open_.add(id); this.flagged.delete(id);
-      this.audit('vault.open', id);
-      return run;
-    });
+    return this.lock(id, () => this.openLocked(id));
+  }
+
+  private async openLocked(id: string): Promise<string> {
+    const run = this.runPath(id);
+    if (this.live.has(id)) {
+      if (await this.probeLive(id)) throw new VaultError('busy', "A browser process is still using this profile's data from an earlier run");
+      this.live.delete(id); this.flagged.delete(id);
+    }
+    if (this.open_.has(id) && !this.flagged.has(id)) return run;
+    if (this.o.isRunning?.(id)) throw new VaultError('busy', 'Profile is running');
+    // Crash leftover, or a run dir whose removal was flagged as incomplete: re-seal it (never hand it out as-is, never overwrite it).
+    if (existsSync(run)) {
+      await this.sealLocked(id, true);
+      if (existsSync(run)) throw new VaultError('leftover', 'Plaintext leftover from an earlier run could not be sealed or removed');
+    }
+    const opening = `${run}.opening`;
+    await this.rm(opening);
+    if (!this.sealedExists(id)) await this.migrateLocked(id);
+    if (this.sealedExists(id)) {
+      await this.unsealTo(id, opening); // throws (and cleans up) on wrong key / tamper: the profile must not silently start empty
+      await rename(opening, run);
+    } else await mkdir(run, { recursive: true, mode: 0o700 });
+    this.open_.add(id); this.flagged.delete(id);
+    this.audit('vault.open', id);
+    return run;
+  }
+
+  private async probeLive(id: string): Promise<boolean> {
+    if (!this.o.isLive) return false;
+    try { return await this.o.isLive(this.runPath(id), id); } catch { return true; } // fail closed
   }
 
   /** Re-seal run/<id> and remove the plaintext. No-op (sealed:false) if the profile is not open. */
@@ -169,7 +196,8 @@ export class Vault {
 
   private async sealLocked(id: string, recovering: boolean): Promise<SealResult> {
     const run = this.runPath(id);
-    if (!existsSync(run)) { this.open_.delete(id); return { sealed: false, plaintextRemoved: true, bytes: 0 }; }
+    if (this.live.has(id)) throw new VaultError('busy', "A browser process is still using this profile's data; it was not sealed");
+    if (!existsSync(run)) { this.open_.delete(id); this.flagged.delete(id); return { sealed: false, plaintextRemoved: true, bytes: 0 }; }
     let bytes: number;
     try { bytes = await this.sealDir(run, id); }
     catch (e) {
@@ -187,8 +215,8 @@ export class Vault {
   /** Launcher hook. Returns the user-data-dir to launch with (plain dir if the profile is not vaulted). */
   async beforeStart(id: string): Promise<string> {
     this.checkId(id);
-    if (!this.isVaulted(id)) return this.o.plainDir(id);
-    return this.open(id);
+    // Evaluated UNDER the per-profile lock: a concurrent setProfileEnabled()/migration cannot flip the decision mid-launch.
+    return this.lock(id, async () => (this.isVaulted(id) ? this.openLocked(id) : this.o.plainDir(id)));
   }
 
   /** Launcher hook: call once the browser process has exited. Never needed for non-vaulted profiles. */
@@ -197,23 +225,90 @@ export class Vault {
     return this.seal(id);
   }
 
-  /** Startup: re-seal crashed runs. Call before the launcher can start profiles. */
+  /**
+   * Startup: finish interrupted migrations, discard scratch, and re-seal crashed runs. Call before the launcher can start
+   * profiles. A run dir that a live process still uses (isLive) is flagged and left alone.
+   */
   async recover(): Promise<RecoverReport> {
-    const rep: RecoverReport = { resealed: [], failed: [], discarded: [] };
+    const rep: RecoverReport = { resealed: [], failed: [], discarded: [], live: [], migrations: [] };
     for (const e of await readdir(this.vdir).catch(() => [] as string[])) {
       if (/\.tmp-[0-9a-f]+$/.test(e)) { await unlink(join(this.vdir, e)).catch(() => undefined); rep.discarded.push(`vault/${e}`); } // partial ciphertext
     }
+    for (const e of await readdir(this.vdir).catch(() => [] as string[])) {
+      const m = /^([A-Za-z0-9_-]{1,64})\.migrating$/.exec(e);
+      if (!m) continue;
+      const id = m[1]!;
+      try { if (await this.lock(id, () => this.finishMigration(id))) rep.migrations.push(id); }
+      catch (err) { rep.failed.push({ id, error: (err as Error).message }); }
+    }
     for (const e of await readdir(this.rdir, { withFileTypes: true }).catch(() => [])) {
       if (!e.isDirectory()) continue;
-      if (e.name.endsWith('.opening') || /\.x-[0-9a-f]+$/.test(e.name)) {
-        // partial decryption / export scratch of an intact sealed file: nothing is lost by discarding it
+      if (e.name.endsWith('.opening') || /\.(x|rm)-[0-9a-f]+$/.test(e.name)) {
+        // partial decryption / export scratch / half-removed tree of an intact sealed file: nothing is lost by discarding it
+        const owner = e.name.replace(/\.(opening|(x|rm)-[0-9a-f]+)$/, '');
+        if (this.live.has(owner) || (ID_RE.test(owner) && await this.probeLive(owner))) continue;
         await this.rm(join(this.rdir, e.name)); rep.discarded.push(e.name); continue;
       }
       if (!ID_RE.test(e.name) || this.open_.has(e.name)) continue;
+      if (await this.probeLive(e.name)) {
+        this.live.add(e.name); this.flagged.set(e.name, 'A browser process is still using this data dir; it was left untouched');
+        this.audit('vault.recover_live', e.name); rep.live.push(e.name); continue;
+      }
       try { await this.lock(e.name, () => this.sealLocked(e.name, true)); rep.resealed.push(e.name); }
       catch (err) { rep.failed.push({ id: e.name, error: (err as Error).message }); }
     }
     return rep;
+  }
+
+  /** Authenticate a sealed file without writing any plaintext. */
+  private async verifySealed(id: string): Promise<boolean> {
+    try {
+      await pipeline(createReadStream(this.sealedPath(id)), (s: AsyncIterable<Buffer>) => decryptChunks(s, this.profileKey(id), this.ctx(id)), async (s: AsyncIterable<Buffer>) => { for await (const _ of s) { /* drain */ } });
+      return true;
+    } catch { return false; }
+  }
+
+  private markerPath(id: string) { return join(this.vdir, `${this.checkId(id)}.migrating`); }
+  private writeMarker(id: string, kind: 'migrate' | 'unmigrate') {
+    const f = this.markerPath(id);
+    writeFileSync(f, kind);
+    const fd = openSync(f, 'r+'); try { fsyncSync(fd); } finally { closeSync(fd); }
+  }
+  private async clearMarker(id: string) { await unlink(this.markerPath(id)).catch(() => undefined); }
+
+  /** Finish (or undo the harmless half of) a migrate/unmigrate that was interrupted by a crash. Returns true if it did something. */
+  private async finishMigration(id: string): Promise<boolean> {
+    const kind = (await readFile(this.markerPath(id), 'utf8').catch(() => '')).trim();
+    const plain = this.o.plainDir(id);
+    const sealed = this.sealedExists(id);
+    if (kind === 'migrate') {
+      if (!sealed) { await this.clearMarker(id); return false; } // died while sealing: the plain dir is still the only/complete copy
+      if (!(await this.verifySealed(id))) throw new VaultError('auth-failed', 'Interrupted migration: sealed file does not authenticate; plaintext kept');
+      for (const n of await readdir(plain).catch(() => [] as string[])) await this.rm(join(plain, n));
+      if ((await readdir(plain).catch(() => [] as string[])).length) throw new VaultError('io', 'Interrupted migration: plaintext could not be fully removed');
+      this.cfg.profiles[id] = true; this.saveConfig();
+      await this.clearMarker(id); this.audit('vault.migrate_recovered', id);
+      return true;
+    }
+    if (kind === 'unmigrate') {
+      const parent = join(plain, '..');
+      const base = plain.slice(parent.length + 1);
+      const stages = (await readdir(parent).catch(() => [] as string[])).filter((n) => n.startsWith(`${base}.restoring-`));
+      for (const n of stages) await this.rm(join(parent, n)); // died before the swap: the sealed file is still the source of truth
+      const left = await readdir(plain).catch(() => [] as string[]);
+      if (!stages.length && left.length && sealed) {
+        // swap completed, only the sealed file is left over
+        if (!(await this.verifySealed(id))) throw new VaultError('auth-failed', 'Interrupted unmigration: sealed file does not authenticate; both copies kept');
+        await unlink(this.sealedPath(id));
+        this.cfg.profiles[id] = false; this.saveConfig();
+        await this.clearMarker(id); this.audit('vault.unmigrate_recovered', id);
+        return true;
+      }
+      await this.clearMarker(id);
+      return stages.length > 0;
+    }
+    await this.clearMarker(id);
+    return false;
   }
 
   // ------------------------------------------------------------ enable / disable per profile
@@ -222,7 +317,7 @@ export class Vault {
   setProfileEnabled(id: string, enabled: boolean | null): Promise<void> {
     this.checkId(id);
     return this.lock(id, async () => {
-      if (this.open_.has(id) || this.o.isRunning?.(id) || existsSync(this.runPath(id))) throw new VaultError('busy', 'Profile is running or has unsealed data; stop it first');
+      if (this.open_.has(id) || this.live.has(id) || this.o.isRunning?.(id) || this.o.isBusy?.(id) || existsSync(this.runPath(id))) throw new VaultError('busy', 'Profile is running, starting or has unsealed data; stop it first');
       if (enabled === true) {
         if (this.o.eligible && !this.o.eligible(id)) throw new VaultError('busy', 'This profile cannot use the vault');
         await this.migrateLocked(id);
@@ -243,9 +338,11 @@ export class Vault {
     if (!existsSync(plain)) return;
     const names = await readdir(plain).catch(() => []);
     if (!names.length) return;
-    await this.sealDir(plain, id);
+    this.writeMarker(id, 'migrate'); // a crash between seal and removal is finished/cleaned by recover()
+    try { await this.sealDir(plain, id); } catch (e) { await this.clearMarker(id); throw e; }
     // sealed + fsynced: only now remove the plaintext (keep the empty dir: other code expects it to exist)
     for (const n of names) await this.rm(join(plain, n));
+    await this.clearMarker(id);
     this.audit('vault.migrate', id);
   }
 
@@ -254,7 +351,8 @@ export class Vault {
     if (!this.sealedExists(id)) return;
     const plain = this.o.plainDir(id);
     const stage = tmpSibling(plain, 'restoring');
-    await this.unsealTo(id, stage);
+    this.writeMarker(id, 'unmigrate');
+    try { await this.unsealTo(id, stage); } catch (e) { await this.clearMarker(id); throw e; }
     try {
       if (existsSync(plain)) {
         const left = await readdir(plain);
@@ -262,8 +360,9 @@ export class Vault {
         await rm(plain, { recursive: true, force: true });
       }
       await rename(stage, plain);
-    } catch (e) { await this.rm(stage); throw e; }
+    } catch (e) { await this.rm(stage); await this.clearMarker(id); throw e; }
     await unlink(this.sealedPath(id));
+    await this.clearMarker(id);
     this.audit('vault.unmigrate', id);
   }
 
@@ -273,7 +372,8 @@ export class Vault {
     return this.lock(id, async () => {
       await this.rm(this.runPath(id));
       await unlink(this.sealedPath(id)).catch(() => undefined);
-      delete this.cfg.profiles[id]; this.open_.delete(id); this.flagged.delete(id);
+      delete this.cfg.profiles[id]; this.open_.delete(id); this.flagged.delete(id); this.live.delete(id);
+      await this.clearMarker(id);
       this.saveConfig();
     });
   }
@@ -290,11 +390,11 @@ export class Vault {
   withData<T>(id: string, fn: (dir: string) => Promise<T>): Promise<T> {
     this.checkId(id);
     return this.lock(id, async () => {
-      if (this.open_.has(id) || this.o.isRunning?.(id)) throw new VaultError('busy', 'Profile is running');
+      if (this.open_.has(id) || this.live.has(id) || this.o.isRunning?.(id) || this.o.isBusy?.(id)) throw new VaultError('busy', 'Profile is running or starting');
       if (existsSync(this.runPath(id))) throw new VaultError('leftover', 'Profile has unsealed data from an earlier run');
       if (!this.sealedExists(id)) {
         const p = this.o.plainDir(id);
-        if (!existsSync(p)) { const scratch = tmpSibling(this.runPath(id), 'x'); await mkdir(scratch, { recursive: true }); try { return await fn(scratch); } finally { await this.rm(scratch); } }
+        if (!existsSync(p)) { const scratch = tmpSibling(this.runPath(id), 'x'); await mkdir(scratch, { recursive: true, mode: 0o700 }); try { return await fn(scratch); } finally { await this.rm(scratch); } }
         return fn(p);
       }
       const scratch = tmpSibling(this.runPath(id), 'x');
@@ -307,9 +407,9 @@ export class Vault {
   replaceData(id: string, fill: (dir: string) => Promise<void>): Promise<void> {
     this.checkId(id);
     return this.lock(id, async () => {
-      if (this.open_.has(id) || this.o.isRunning?.(id) || existsSync(this.runPath(id))) throw new VaultError('busy', 'Profile is running or has unsealed data');
+      if (this.open_.has(id) || this.live.has(id) || this.o.isRunning?.(id) || this.o.isBusy?.(id) || existsSync(this.runPath(id))) throw new VaultError('busy', 'Profile is running, starting or has unsealed data');
       const stage = tmpSibling(this.runPath(id), 'x');
-      await mkdir(stage, { recursive: true });
+      await mkdir(stage, { recursive: true, mode: 0o700 });
       try {
         await fill(stage);
         if (this.isVaulted(id)) {

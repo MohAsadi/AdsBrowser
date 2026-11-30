@@ -81,6 +81,14 @@ export class ApiClient {
   exportBundle(body: Record<string, unknown>) { return this.request('POST', '/v1/export', body); }
   importBundle(body: Record<string, unknown>) { return this.request('POST', '/v1/import-bundle', body); }
 
+  // ---- vault / session bundles / store ----
+  vaultStatus() { return this.request('GET', '/v1/vault/status'); }
+  setVaultGlobal(enabled: boolean) { return this.request('POST', '/v1/vault/status', { enabled }); }
+  setProfileVault(id: string, enabled: boolean | null) { return this.request('POST', `/v1/profiles/${encodeURIComponent(id)}/vault`, { enabled }); }
+  exportSessions(body: Record<string, unknown>) { return this.request('POST', '/v1/export-sessions', body); }
+  importSessions(body: Record<string, unknown>) { return this.request('POST', '/v1/import-sessions', body); }
+  upgradeKdf(password: string) { return this.request('POST', '/v1/store/upgrade-kdf', { password }); }
+
   // ---- automation ----
   robot(id: string, body: Record<string, unknown>) { return this.request('POST', `/v1/profiles/${encodeURIComponent(id)}/robot`, body); }
   workflow(id: string, body: Record<string, unknown>) { return this.request('POST', `/v1/profiles/${encodeURIComponent(id)}/workflow`, body); }

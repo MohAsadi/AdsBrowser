@@ -124,18 +124,18 @@ describe('M2 proxy check SSRF guard', () => {
   });
 });
 
-describe('M5/L15 auth throttle and rate-limit buckets', () => {
-  it('throttles repeated bad keys before auth, even for the right key during the window', async () => {
+describe('M4/M5/L15 auth failure delay and rate-limit buckets', () => {
+  it('M4: bad keys never lock out the correct key (compare first, no global lockout)', async () => {
     await boot();
-    for (let i = 0; i < 10; i++) expect((await call("GET", "/v1/status", { key: "x".repeat(40) })).status).toBe(401);
-    const r = await call('GET', '/v1/status');
-    expect(r.status).toBe(429);
-    expect(Number(r.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+    for (let i = 0; i < 15; i++) expect((await call('GET', '/v1/status', { key: 'x'.repeat(40) })).status).toBe(401);
+    expect((await call('GET', '/v1/status')).status).toBe(200);
   });
-  it('keeps answering 429 to further guesses', async () => {
+  it('M4: failed guesses pay a small delay and stay 401', async () => {
     await boot();
-    for (let i = 0; i < 10; i++) await call("GET", "/v1/status", { key: "bad" });
-    expect((await call('GET', '/v1/status', { key: 'bad2' })).status).toBe(429);
+    const t = Date.now();
+    expect((await call('GET', '/v1/status', { key: 'bad' })).status).toBe(401);
+    expect(Date.now() - t).toBeGreaterThanOrEqual(40);
+    expect((await call('GET', '/v1/status', { key: 'bad2' })).status).toBe(401);
   });
   it('separates buckets per client and per read/write class', async () => {
     await boot({ rateLimitPerMin: 3 });

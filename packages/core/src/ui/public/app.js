@@ -655,6 +655,113 @@ async function submitPw(ev) {
   } catch (e) { $('pw-err').textContent = e.message; }
 }
 
+// ---------- data vault ----------
+function vaultLabel(p) { return p.enabled ? (p.explicit === null ? 'on (global)' : 'on') : (p.explicit === null ? 'off (global)' : 'off'); }
+async function renderVault() {
+  try {
+    const d = await api('GET', '/vault/status');
+    await quietProfiles();
+    $('va-global').textContent = 'Global default: ' + (d.global ? 'on' : 'off');
+    $('va-global-on').disabled = d.global === true;
+    $('va-global-off').disabled = d.global === false;
+    const att = $('va-attention');
+    att.replaceChildren(...(d.needsAttention.length ? [
+      el('p', { class: 'err', role: 'alert', text: 'Needs attention: these profiles have plaintext data that could not be re-sealed. It was kept, not deleted. Do not delete it by hand.' }),
+      el('ul', { class: 'plain' }, ...d.needsAttention.map((n) => el('li', { class: 'err', text: nameOf(n.id) + ': ' + n.reason }))),
+    ] : []));
+    const setOne = (p, en) => guard('va-msg', async () => {
+      await api('POST', `/profiles/${enc(p.id)}/vault`, { enabled: en });
+      say('va-msg', `Vault ${en === null ? 'now follows the global default' : en ? 'enabled' : 'disabled'} for ${nameOf(p.id)}.`);
+      await renderVault();
+    });
+    showTable('va-list', ['Profile', 'Vault', 'Sealed', 'State', 'Actions'], d.profiles.map((p) => [
+      nameOf(p.id), vaultLabel(p), p.sealed ? Math.ceil(p.sealedBytes / 1024) + ' KB' : 'no', p.open ? 'in use' : 'idle',
+      el('div', { class: 'rowactions' },
+        btn('Enable', setOne(p, true)), btn('Disable', setOne(p, false)), btn('Follow global', setOne(p, null))),
+    ]), 'No profiles.');
+  } catch (e) { $('va-list').replaceChildren(); say('va-msg', e.message, true); }
+}
+async function vaultGlobal(en) {
+  await api('POST', '/vault/status', { enabled: en });
+  say('va-msg', 'Global default set to ' + (en ? 'on' : 'off') + '. It applies to profiles without their own setting, from their next start.');
+  await renderVault();
+}
+
+// ---------- session bundles ----------
+async function openSessions() {
+  say('ss-msg', ''); $('ss-result').replaceChildren();
+  await quietProfiles();
+  const box = $('ss-profiles');
+  box.replaceChildren(el('strong', { text: 'Profiles to export (must be stopped)' }));
+  for (const p of state.profiles) {
+    const cb = el('input', { type: 'checkbox', value: p.id });
+    cb.checked = state.selected.has(p.id);
+    box.append(el('label', { class: 'inline' }, cb, el('span', { text: p.name })));
+  }
+  if (!state.profiles.length) box.append(el('p', { class: 'hint', text: 'No profiles.' }));
+  $('dlg-sessions').showModal();
+}
+function closeSessions() { for (const i of ['ss-pw', 'ss-ipw']) $(i).value = ''; $('ss-result').replaceChildren(); $('dlg-sessions').close(); }
+async function ssExport(ev) {
+  ev.preventDefault();
+  try {
+    const ids = [...$('ss-profiles').querySelectorAll('input')].filter((i) => i.checked).map((i) => i.value);
+    if (!ids.length) throw new Error('Tick at least one profile');
+    const body = { ids, path: $('ss-path').value.trim(), password: $('ss-pw').value, includeData: $('ss-data').checked, oversize: $('ss-over').value };
+    const mb = $('ss-max').value.trim(); if (mb) body.maxMBPerProfile = Number(mb);
+    if ($('ss-overwrite').checked) body.overwrite = true;
+    say('ss-msg', 'Exporting... this can take a while for large profiles.');
+    const r = await api('POST', '/export-sessions', body);
+    $('ss-pw').value = '';
+    say('ss-msg', `Exported ${r.profiles} profile(s), ${r.withData.length} with browser data (${Math.ceil(r.bytes / 1024)} KB) to ${r.path}.`);
+    $('ss-result').replaceChildren(...r.skipped.map((s) => el('p', { class: 'err', text: `Skipped ${nameOf(s.id)}: ${s.reason}` })));
+  } catch (e) { say('ss-msg', e.message, true); }
+}
+async function ssImport(ev) {
+  ev.preventDefault();
+  try {
+    say('ss-msg', 'Importing...');
+    const r = await api('POST', '/import-sessions', { path: $('ss-ipath').value.trim(), password: $('ss-ipw').value });
+    $('ss-ipw').value = '';
+    say('ss-msg', `Imported ${r.created.length} profile(s); ${r.errors.length} error(s).`, r.errors.length > 0);
+    $('ss-result').replaceChildren(...r.created.map((c) => el('p', { text: c.name + (c.dataRestored ? ' (browser data restored)' : '') })), ...r.errors.map((x) => el('p', { class: 'err', text: x.sourceId + ': ' + x.message })));
+    await load();
+  } catch (e) { say('ss-msg', e.message, true); }
+}
+
+// ---------- security / store ----------
+async function openSecurity() {
+  say('sc-msg', ''); $('sc-pw').value = '';
+  $('sc-kdf').textContent = '...'; $('sc-form').hidden = true;
+  $('dlg-security').showModal();
+  await renderSecurity();
+}
+async function renderSecurity() {
+  try {
+    const st = await api('GET', '/status');
+    const kdf = typeof st.kdf === 'string' ? st.kdf : 'unknown';
+    $('sc-kdf').textContent = kdf;
+    const scrypt = kdf === 'scrypt';
+    $('sc-form').hidden = !scrypt;
+    $('sc-hint').textContent = scrypt
+      ? 'Your store key is derived with scrypt. Argon2id is stronger against GPU cracking. The upgrade re-wraps the store key with your master password and keeps a store.db.scrypt-backup next to the database. It can take a few seconds.'
+      : kdf === 'argon2id' ? 'Already using Argon2id. Nothing to do.' : '';
+  } catch (e) { say('sc-msg', e.message, true); }
+}
+async function upgradeKdf(ev) {
+  ev.preventDefault();
+  try {
+    const pw = $('sc-pw').value;
+    if (!pw) throw new Error('Enter the master password');
+    if (!confirm('Upgrade the store key derivation to Argon2id?\n\nA backup (store.db.scrypt-backup) is kept, but you will need the same master password afterwards. Continue?')) return;
+    say('sc-msg', 'Upgrading...');
+    const r = await api('POST', '/store/upgrade-kdf', { password: pw });
+    $('sc-pw').value = '';
+    say('sc-msg', r.upgraded ? 'Upgraded to ' + r.kdf + (r.backup ? '. Backup kept as ' + r.backup + '.' : '.') : 'Already ' + r.kdf + '.');
+    await renderSecurity();
+  } catch (e) { say('sc-msg', e.message, true); }
+}
+
 // ---------- history ----------
 async function openHistory() {
   await quietProfiles();
@@ -748,6 +855,17 @@ function start() {
   $('btn-import').addEventListener('click', openImport);
   $('btn-statuses').addEventListener('click', async () => { say('st-msg', ''); $('dlg-status').showModal(); await renderStatuses(); });
   $('btn-settings').addEventListener('click', openSettings);
+  $('btn-vault').addEventListener('click', async () => { say('va-msg', ''); $('dlg-vault').showModal(); await renderVault(); });
+  $('va-global-on').addEventListener('click', guard('va-msg', () => vaultGlobal(true)));
+  $('va-global-off').addEventListener('click', guard('va-msg', () => vaultGlobal(false)));
+  $('va-close').addEventListener('click', () => $('dlg-vault').close());
+  $('btn-sessions').addEventListener('click', openSessions);
+  $('ss-export').addEventListener('submit', ssExport);
+  $('ss-import').addEventListener('submit', ssImport);
+  $('ss-close').addEventListener('click', closeSessions);
+  $('btn-security').addEventListener('click', openSecurity);
+  $('sc-form').addEventListener('submit', upgradeKdf);
+  $('sc-close').addEventListener('click', () => { $('sc-pw').value = ''; $('dlg-security').close(); });
   $('se-form').addEventListener('submit', saveSettings);
   $('se-close').addEventListener('click', () => { $('rot-url').value = ''; $('dlg-settings').close(); });
   $('rot-form').addEventListener('submit', addRotation);

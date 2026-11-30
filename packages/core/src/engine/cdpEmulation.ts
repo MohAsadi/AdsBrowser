@@ -104,72 +104,154 @@ export function webrtcPolicyArgs(webrtc: FullFingerprint['webrtc'] | undefined, 
 export interface EmulationClient {
   send<T = any>(method: string, params?: Record<string, unknown>, sessionId?: string, timeoutMs?: number): Promise<T>;
   on(event: string, handler: (params: any, sessionId?: string) => void): () => void;
+  /** CdpClient: invoked once the WebSocket is gone (overrides vanish with the session). */
+  onceClosed?(handler: () => void): void;
+}
+
+export interface EmulationTargetInfo { targetId?: string; type: string; url?: string; openerId?: string }
+
+export interface EmulationOptions {
+  /**
+   * Called for every target (or the browser) whose emulation could not be applied. The target has already been closed/detached
+   * (fail closed) by the time this runs. Use it to mark the profile degraded or stop it.
+   */
+  onFailure?(error: Error, target: EmulationTargetInfo): void;
+  /** Grace period before a still-paused target is resumed anyway when command replies are withheld (ms, default 1500). */
+  graceMs?: number;
 }
 
 export interface EmulationHandle {
   /** Commands that failed on a target type where they must work (empty on success). */
   failures: string[];
-  /** Number of targets configured so far. */
+  /** Number of targets configured successfully so far. */
   readonly targetsConfigured: number;
+  /** Number of targets/commands that failed (and were closed/detached) so far, including during startup. */
+  readonly failureCount: number;
+  /** True once the CDP connection dropped: emulation is gone for every target of this browser. */
+  readonly isClosed: boolean;
+  /** Resolves when the CDP connection drops (never rejects; never resolves if the client cannot report closure). */
+  readonly closed: Promise<void>;
+  /** Run `cb` when the connection drops (immediately if it already has). Returns an unsubscribe function. */
+  onClosed(cb: () => void): () => void;
   dispose(): void;
 }
 
 const SESSION_TYPES = new Set<string>(['page', 'iframe', 'worker', 'service_worker', 'shared_worker']);
 const AUTO_ATTACH = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
+/**
+ * LIVE-FOUND: the locale override is per renderer PROCESS, not per target. A second target in a process that already has one
+ * (every popup / same-site tab of this profile) gets "Another locale override is already in effect". All targets of a profile
+ * want the same locale, so the override that is in effect IS the wanted one: not a failure. RESIDUAL GAP: if the target that
+ * owns it closes first, the remaining targets of that process may lose the locale override (Intl locale, not the UA/languages).
+ */
+/** The target vanished while being configured (not an emulation failure). */
+const BENIGN_LOCALE = /another locale override is already in effect/i;
+const GONE = /session with given id not found|no session with given id|target closed|no target with given id|connection closed|inspected target navigated or closed/i;
 
 /**
  * Apply the emulation to the browser behind `client` and to every future target. Keep the client connected: closing it
- * drops the overrides. Resolves once all targets that existed at call time are configured.
+ * drops the overrides (observe via `handle.closed` / `handle.onClosed`). Resolves once all targets that existed at call time
+ * are configured.
+ *
+ * FAIL CLOSED: a target whose emulation fails is closed (Target.closeTarget; detached when it cannot be closed, e.g. an
+ * iframe - REMAINING GAP: such a detached iframe/worker then runs un-emulated) and reported through `opts.onFailure`,
+ * `handle.failures` and `handle.failureCount`.
+ *
+ * KNOWN CHROMIUM QUIRK: for some new targets (observed: window.open(url, '_blank', 'noopener') popups) the replies to the
+ * emulation commands are withheld until the target is resumed. Awaiting them one by one deadlocks the popup for the full CDP
+ * timeout. The commands are therefore pipelined and, if the replies have not arrived after `graceMs`, the target is resumed
+ * anyway (commands on a session are processed in order, so they still apply first) and their outcome is judged afterwards.
  */
-export async function applyEmulation(client: EmulationClient, fp: FullFingerprint): Promise<EmulationHandle> {
+export async function applyEmulation(client: EmulationClient, fp: FullFingerprint, opts: EmulationOptions = {}): Promise<EmulationHandle> {
   const cmds = buildEmulationCommands(fp);
   const failures: string[] = [];
   const inflight = new Set<Promise<void>>();
-  let configured = 0;
-  let disposed = false;
+  const graceMs = opts.graceMs ?? 1500;
+  let configured = 0, failureCount = 0;
+  let disposed = false, closedFlag = false;
+  const closeCbs = new Set<() => void>();
+  let resolveClosed!: () => void;
+  const closed = new Promise<void>((r) => { resolveClosed = r; });
+  if (typeof client.onceClosed === 'function') {
+    client.onceClosed(() => {
+      closedFlag = true; resolveClosed();
+      for (const cb of [...closeCbs]) { try { cb(); } catch { /* ignore */ } }
+      closeCbs.clear();
+    });
+  }
+  const report = (what: string[], target: EmulationTargetInfo) => {
+    failureCount++;
+    for (const w of what) failures.push(w);
+    try { opts.onFailure?.(new Error(`emulation failed on ${target.type}: ${what.join('; ')}`), target); } catch { /* callback errors must not break emulation */ }
+  };
 
-  const configure = async (sessionId: string, type: string, waiting: boolean, targetInfo?: { url?: string; openerId?: string }) => {
+  /** Fail closed: never leave a target running un-emulated if we can avoid it. */
+  const failClosed = async (sessionId: string, target: EmulationTargetInfo) => {
+    let done = false;
+    if (target.targetId) { try { await client.send('Target.closeTarget', { targetId: target.targetId }); done = true; } catch { /* e.g. iframe */ } }
+    if (!done) await client.send('Target.detachFromTarget', { sessionId }).catch(() => undefined);
+  };
+
+  /** Targets already configured through an auto-attached session. Later sessions on the same target (e.g. our own explicit attach)
+   *  are skipped: they are not paused, would conflict ("Another locale override is already in effect") and must never fail the target. */
+  const seen = new Set<string>();
+  const configure = async (sessionId: string, type: string, waiting: boolean, ti?: { targetId?: string; url?: string; openerId?: string }) => {
+    if (ti?.targetId) {
+      if (seen.has(ti.targetId)) { if (waiting) await client.send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => undefined); return; }
+      seen.add(ti.targetId);
+    }
+    const target: EmulationTargetInfo = { targetId: ti?.targetId, type, url: ti?.url, openerId: ti?.openerId };
+    let resumed = false, failed = false;
+    const resume = async () => { resumed = true; await client.send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => undefined); };
     try {
-      if (SESSION_TYPES.has(type)) {
-        for (const c of cmds) {
-          if (!c.types.includes(type as EmulationTargetType)) continue;
-          try { await client.send(c.method, c.params, sessionId); }
-          catch (e) { failures.push(`${type}:${c.method}: ${(e as Error).message}`); }
-        }
-        if (type === 'page' || type === 'iframe' || type === 'worker' || type === 'shared_worker') {
-          // nested targets (OOPIFs, dedicated workers) of this session must be configured before they run too
-          await client.send('Target.setAutoAttach', AUTO_ATTACH, sessionId).catch((e: Error) => failures.push(`${type}:Target.setAutoAttach: ${e.message}`));
-        }
-        // LIVE-FOUND CHROMIUM QUIRK: the timezone override is not yet effective for the FIRST document of a target born with a URL
-        // (Target.createTarget{url}) - parse-time scripts saw the real tz; every later navigation was correct. So a freshly created,
-        // still-paused top-level page (no opener) is re-navigated to its own URL before it is resumed (GET; side effect: one extra
-        // request for such tabs). Popups (opener set) share the opener's already-configured process and are left alone.
-        const ti = targetInfo;
-        if (type === 'page' && waiting && !ti?.openerId && /^https?:/i.test(ti?.url ?? '') && cmds.some((c) => c.method === 'Emulation.setTimezoneOverride')) {
-          // not awaited: the reply can be withheld until the target is resumed (observed: 30s stall); commands on a session are processed in order
-          // via about:blank so the second navigation is not de-duplicated against the pending identical one
-          void client.send('Page.navigate', { url: 'about:blank' }, sessionId).catch(() => undefined);
-          void client.send('Page.navigate', { url: ti!.url }, sessionId).catch(() => undefined);
-        }
-        configured++;
+      if (!SESSION_TYPES.has(type)) return;
+      const jobs: Array<Promise<string | null>> = [];
+      const job = (label: string, p: Promise<unknown>) => jobs.push(p.then(() => null, (e: Error) => (GONE.test(String(e?.message)) || (label.endsWith('Emulation.setLocaleOverride') && BENIGN_LOCALE.test(String(e?.message))) ? null : `${label}: ${e?.message}`)));
+      for (const c of cmds) {
+        if (!c.types.includes(type as EmulationTargetType)) continue;
+        job(`${type}:${c.method}`, client.send(c.method, c.params, sessionId));
       }
+      if (type === 'page' || type === 'iframe' || type === 'worker' || type === 'shared_worker') {
+        // nested targets (OOPIFs, dedicated workers) of this session must be configured before they run too
+        job(`${type}:Target.setAutoAttach`, client.send('Target.setAutoAttach', AUTO_ATTACH, sessionId));
+      }
+      const all = Promise.all(jobs);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const settled = await Promise.race([all.then(() => true), new Promise<boolean>((r) => { timer = setTimeout(() => r(false), graceMs); })]);
+      if (timer) clearTimeout(timer);
+      if (!settled && waiting) await resume(); // replies withheld until resume (see KNOWN CHROMIUM QUIRK)
+      const errs = (await all).filter((x): x is string => !!x);
+      if (errs.length) { failed = true; report(errs, target); await failClosed(sessionId, target); return; }
+      // LIVE-FOUND CHROMIUM QUIRK: the timezone override is not yet effective for the FIRST document of a target born with a URL
+      // (Target.createTarget{url}) - parse-time scripts saw the real tz; every later navigation was correct. So a freshly created,
+      // still-paused top-level page (no opener) is re-navigated to its own URL before it is resumed (GET; side effect: one extra
+      // request for such tabs). Popups (opener set) were verified LIVE (test/live-emulation2.test.ts) to see the emulated timezone at
+      // parse time already, incl. noopener popups, blob:/srcdoc iframes and dedicated/service workers: they are left alone.
+      if (type === 'page' && waiting && !resumed && !ti?.openerId && /^https?:/i.test(ti?.url ?? '') && cmds.some((c) => c.method === 'Emulation.setTimezoneOverride')) {
+        // not awaited: the reply can be withheld until the target is resumed (observed: 30s stall); commands on a session are processed in order
+        // via about:blank so the second navigation is not de-duplicated against the pending identical one
+        void client.send('Page.navigate', { url: 'about:blank' }, sessionId).catch(() => undefined);
+        void client.send('Page.navigate', { url: ti!.url }, sessionId).catch(() => undefined);
+      }
+      configured++;
     } finally {
-      // never leave a target paused, even when configuring failed (failures are reported separately)
-      if (waiting) await client.send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => undefined);
+      // never leave a healthy target paused; a target that failed emulation is closed instead (fail closed)
+      if (waiting && !resumed && !failed) await resume();
     }
   };
 
   const off = client.on('Target.attachedToTarget', (p: any, parentSession?: string) => {
     if (disposed) return;
     void parentSession;
-    const run = configure(p.sessionId, p.targetInfo?.type, !!p.waitingForDebugger, p.targetInfo).catch((e) => { failures.push(`attach: ${(e as Error).message}`); });
+    const run = configure(p.sessionId, p.targetInfo?.type, !!p.waitingForDebugger, p.targetInfo)
+      .catch((e) => { report([`attach: ${(e as Error).message}`], { targetId: p.targetInfo?.targetId, type: String(p.targetInfo?.type), url: p.targetInfo?.url, openerId: p.targetInfo?.openerId }); });
     inflight.add(run);
     void run.finally(() => inflight.delete(run));
   });
 
   for (const c of cmds) {
     if (!c.types.includes('browser')) continue;
-    try { await client.send(c.method, c.params); } catch (e) { failures.push(`browser:${c.method}: ${(e as Error).message}`); }
+    try { await client.send(c.method, c.params); } catch (e) { report([`browser:${c.method}: ${(e as Error).message}`], { type: 'browser' }); }
   }
   await client.send('Target.setAutoAttach', AUTO_ATTACH);
   // Existing targets are announced as events right after the call; give them a tick, then drain.
@@ -179,6 +261,10 @@ export async function applyEmulation(client: EmulationClient, fp: FullFingerprin
   return {
     failures,
     get targetsConfigured() { return configured; },
+    get failureCount() { return failureCount; },
+    get isClosed() { return closedFlag; },
+    closed,
+    onClosed(cb) { if (closedFlag) { cb(); return () => undefined; } closeCbs.add(cb); return () => { closeCbs.delete(cb); }; },
     dispose() { disposed = true; off(); },
   };
 }

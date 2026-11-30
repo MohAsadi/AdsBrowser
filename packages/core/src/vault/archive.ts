@@ -9,7 +9,7 @@
  * double-checks containment after resolve(), refuses duplicates and enforces size/entry limits while streaming.
  */
 import { existsSync } from 'node:fs';
-import { mkdir, open, readdir, lstat, rm } from 'node:fs/promises';
+import { mkdir, open, readdir, lstat, rename, rm } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { VaultError } from './errors.js';
@@ -37,7 +37,7 @@ export function excludeDirs(names: readonly string[]): (rel: string, isDir: bool
 }
 
 const MAX_PATH_BYTES = 1024;
-const WIN_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
+const WIN_RESERVED = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/i;
 
 /** Throws VaultError('bad-path') unless `p` is a safe relative '/'-separated path. */
 export function validateEntryPath(p: string): void {
@@ -150,7 +150,7 @@ export async function unpackToDir(dest: string, src: AsyncIterable<Buffer>, opts
   const lim = { ...DEFAULT_LIMITS, ...opts };
   const rd = new Reader(src);
   const base = resolve(dest);
-  await mkdir(base, { recursive: true });
+  await mkdir(base, { recursive: true, mode: 0o700 });
   const seen = new Set<string>();
   let entries = 0, bytes = 0, files = 0;
   for (;;) {
@@ -166,13 +166,13 @@ export async function unpackToDir(dest: string, src: AsyncIterable<Buffer>, opts
     seen.add(key);
     const abs = resolve(base, ...rel.split('/'));
     if (!abs.startsWith(base + sep)) throw new VaultError('bad-path', 'Unsafe path in archive (escapes target)');
-    if (type === 1) { await mkdir(abs, { recursive: true }); continue; }
+    if (type === 1) { await mkdir(abs, { recursive: true, mode: 0o700 }); continue; }
     const sizeBig = (await rd.read(8)).readBigUInt64LE(0);
     if (sizeBig > BigInt(lim.maxBytes - bytes)) throw new VaultError('too-large', 'Data exceeds the size limit');
     let left = Number(sizeBig);
     bytes += left; files++;
-    await mkdir(dirname(abs), { recursive: true });
-    const fh = await open(abs, 'wx');
+    await mkdir(dirname(abs), { recursive: true, mode: 0o700 });
+    const fh = await open(abs, 'wx', 0o600);
     try {
       while (left > 0) {
         const c = await rd.readSome(Math.min(left, 1024 * 1024));
@@ -189,9 +189,13 @@ export async function unpackToDir(dest: string, src: AsyncIterable<Buffer>, opts
 // ---------------------------------------------------------------- removal
 
 /**
- * Best-effort secure removal: overwrite every regular file once with random bytes, fsync, truncate, then delete the tree.
+ * Best-effort secure removal: the path is first RENAMED to a sibling "<path>.rm-<rand>" (atomic; fails cleanly, touching
+ * nothing, if something holds it open), and only the renamed tree is overwritten with random bytes, fsynced, truncated and
+ * deleted. A half-shredded tree therefore never sits under the original name (a later open()/seal() cannot mistake truncated
+ * files for live data); stray ".rm-*" siblings are discarded by Vault.recover().
  * On SSDs / journaling or copy-on-write filesystems an overwrite does not guarantee the old blocks are gone; this is
  * hygiene, not forensic erasure (use full-disk encryption for that). Never throws; returns true if the path is gone.
+ * If the rename fails the original is left fully intact and false is returned.
  */
 export async function secureRemove(path: string, opts: { overwrite?: boolean } = {}): Promise<boolean> {
   const noise = opts.overwrite === false ? undefined : randomBytes(64 * 1024);
@@ -216,13 +220,15 @@ export async function secureRemove(path: string, opts: { overwrite?: boolean } =
       else if (e.isFile()) await shred(a); // symlinks are unlinked by rm below, never followed
     }
   }
+  const st = await lstat(path).catch(() => undefined);
+  if (!st) return true;
+  const doomed = tmpSibling(path, 'rm');
+  try { await rename(path, doomed); } catch { return !existsSync(path); } // locked: nothing was touched
   try {
-    const st = await lstat(path).catch(() => undefined);
-    if (!st) return true;
-    if (st.isDirectory()) await scrub(path); else if (st.isFile()) await shred(path);
+    if (st.isDirectory()) await scrub(doomed); else if (st.isFile()) await shred(doomed);
   } catch { /* ignore */ }
-  try { await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* ignore */ }
-  return !existsSync(path);
+  try { await rm(doomed, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* ignore */ }
+  return !existsSync(doomed) && !existsSync(path);
 }
 
 /** Unique sibling temp path, e.g. "<p>.tmp-ab12cd34". */

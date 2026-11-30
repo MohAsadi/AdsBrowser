@@ -14,12 +14,13 @@
  */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdir, open, rm, stat, unlink, rename } from 'node:fs/promises';
+import { constants as fsc } from 'node:fs';
+import { copyFile, link, mkdir, open, rm, stat, unlink, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { exportBundle, importBundle, BundleError, type BundleContents } from '../data/bundle.js';
-import { deriveKey } from '../store/crypto.js';
+import { exportBundleAsync, importBundleAsync, BundleError, type BundleContents } from '../data/bundle.js';
+import { deriveKeyScryptAsync } from '../store/crypto.js';
 import type { Profile } from '../store/profileStore.js';
 import { CACHE_EXCLUDES, excludeDirs, secureRemove, tmpSibling } from './archive.js';
 import { sealDirToFile, unsealFileToDir } from './seal.js';
@@ -46,6 +47,8 @@ export interface SessionExportOptions {
   maxTotalBytes?: number;
   /** What to do when a profile exceeds the cap: fail the export (default) or ship it without data. */
   oversize?: 'error' | 'skip';
+  /** false = never replace an existing output file (created exclusively: link/COPYFILE_EXCL, no check-then-rename race). Default true. */
+  overwrite?: boolean;
   /** Directory names to leave out. Default: browser caches. */
   exclude?: readonly string[];
   now?: number;
@@ -56,8 +59,8 @@ const u32 = (n: number) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); retu
 const u16 = (n: number) => { const b = Buffer.alloc(2); b.writeUInt16LE(n); return b; };
 const u64 = (n: number) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; };
 
-function keys(password: string, salt: Buffer) {
-  const dk = deriveKey(password, salt);
+async function keys(password: string, salt: Buffer) {
+  const dk = await deriveKeyScryptAsync(password, salt);
   return {
     data: createHmac('sha256', dk).update('abxx-data-v1').digest(),
     mac: createHmac('sha256', dk).update('abxx-mac-v1').digest(),
@@ -74,8 +77,8 @@ export async function exportSessionBundle(
   const totalCap = opts.maxTotalBytes ?? 1024 * 1024 * 1024;
   const exclude = excludeDirs(opts.exclude ?? CACHE_EXCLUDES);
   const salt = randomBytes(16);
-  const k = keys(password, salt);
-  const base = exportBundle(profiles, password, {}, opts.now);
+  const k = await keys(password, salt);
+  const base = await exportBundleAsync(profiles, password, {}, opts.now);
   const baseDigest = createHash('sha256').update(base).digest();
 
   const scratch = join(tmpdir(), `abx-sess-${randomBytes(6).toString('hex')}`);
@@ -121,7 +124,17 @@ export async function exportSessionBundle(
       await out.write(tag); written += tag.length;
       await out.sync();
     } finally { await out.close(); }
-    await rename(tmpOut, outFile);
+    if (opts.overwrite === false) {
+      try { await link(tmpOut, outFile); }
+      catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code === 'EEXIST') throw new VaultError('exists', 'Output file already exists');
+        // no hard-link support on this filesystem: exclusive copy (fails with EEXIST if the target appeared)
+        try { await copyFile(tmpOut, outFile, fsc.COPYFILE_EXCL); }
+        catch (e2) { if ((e2 as NodeJS.ErrnoException).code === 'EEXIST') throw new VaultError('exists', 'Output file already exists'); throw e2; }
+      }
+      await unlink(tmpOut).catch(() => undefined);
+    } else await rename(tmpOut, outFile);
     return { path: outFile, profiles: profiles.length, withData: sealed.map((s) => s.id), skipped, bytes: written };
   } catch (e) {
     await unlink(tmpOut).catch(() => undefined);
@@ -166,7 +179,7 @@ export async function importSessionBundle(file: string, password: string, o: Ses
   const fh = await open(file, 'r');
   let contents: BundleContents;
   const sections: Section[] = [];
-  let k: ReturnType<typeof keys>;
+  let k: Awaited<ReturnType<typeof keys>>;
   let baseDigest: Buffer;
   try {
     const size = st.size;
@@ -195,9 +208,9 @@ export async function importSessionBundle(file: string, password: string, o: Ses
     }
     if (pos !== size - 32) throw new VaultError('bad-format', 'Corrupt session bundle');
     // 1) wrong password / tampered metadata
-    contents = importBundle(base, password);
+    contents = await importBundleAsync(base, password);
     // 2) whole-file MAC before anything is written
-    k = keys(password, salt);
+    k = await keys(password, salt);
     const mac = createHmac('sha256', k.mac);
     for await (const c of createReadStream(file, { start: 0, end: size - 33 })) mac.update(c as Buffer);
     const tag = await readExact(fh, size - 32, 32);

@@ -33,8 +33,9 @@ describe('H1 sync binding hardening', () => {
     const master = new FakePage(), follower = new FakePage();
     const sync = new Synchronizer({ master: { id: 'm', page: master }, followers: [{ id: 'f', page: follower }] });
     await sync.start();
-    const ctx = (id: number, frameId: string, isDefault = true) => master.emit('Runtime.executionContextCreated', { context: { id, auxData: { isDefault, frameId, type: isDefault ? 'default' : 'isolated' } } });
-    ctx(1, 'MAIN'); ctx(2, 'CHILD'); ctx(3, 'MAIN', false);
+    // 1 = our isolated world in MAIN; 2 = our world in a child frame; 3 = the page's MAIN world; 4 = a foreign isolated world in MAIN
+    const ctx = (id: number, frameId: string, kind: 'ours' | 'main' | 'foreign') => master.emit('Runtime.executionContextCreated', { context: { id, name: kind === 'ours' ? sync.worldName : kind === 'foreign' ? 'other' : '', auxData: { isDefault: kind === 'main', frameId, type: kind === 'main' ? 'default' : 'isolated' } } });
+    ctx(1, 'MAIN', 'ours'); ctx(2, 'CHILD', 'ours'); ctx(3, 'MAIN', 'main'); ctx(4, 'MAIN', 'foreign');
     const call = (payload: unknown, executionContextId: number | undefined, name = sync.binding) =>
       master.emit('Runtime.bindingCalled', { name, payload: typeof payload === 'string' ? payload : JSON.stringify(payload), executionContextId });
     return { master, follower, sync, call };
@@ -50,7 +51,8 @@ describe('H1 sync binding hardening', () => {
   it('drops binding calls from sub-frames, isolated worlds, and unknown contexts', async () => {
     const { follower, sync, call } = await rig();
     call({ t: 'text', text: 'child' }, 2);
-    call({ t: 'text', text: 'isolated' }, 3);
+    call({ t: 'text', text: 'mainworld' }, 3);
+    call({ t: 'text', text: 'foreignworld' }, 4);
     call({ t: 'text', text: 'unknown' }, 99);
     call({ t: 'text', text: 'nocontext' }, undefined);
     call({ t: 'text', text: 'wrongname' }, 1, '__abxSync');

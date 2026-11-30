@@ -648,7 +648,7 @@ describe('vault API routes', () => {
     id: 'fake', locate: async () => process.execPath, version: async () => '1',
     buildLaunchArgs: (s: LaunchSpec) => [`--remote-debugging-port=${s.remoteDebuggingPort}`, `--user-data-dir=${s.userDataDir}`],
   };
-  let dir: string, store: ProfileStore, launcher: Launcher, vault: Vault, api: ReturnType<typeof createApiServer>, port: number;
+  let dir: string, xdir: string, store: ProfileStore, launcher: Launcher, vault: Vault, api: ReturnType<typeof createApiServer>, port: number;
   function call(method: string, path: string, body?: unknown, key: string | null = KEY) {
     return new Promise<{ status: number; json: any }>((resolve, reject) => {
       const headers: Record<string, string> = {};
@@ -666,7 +666,8 @@ describe('vault API routes', () => {
     store = new ProfileStore(dir, 'pw');
     launcher = new Launcher({ store, adapter, spawnPrefixArgs: [fake], gracefulMs: 500, startTimeoutMs: 15000 });
     vault = new Vault({ dataDir: dir, key: store.deriveSubKey('vault'), plainDir: (id) => store.userDataDir(id), isRunning: (id) => launcher.status(id).running, ...FAST });
-    api = createApiServer({ launcher, store, vault, apiKey: KEY, port: 0, rateLimitPerMin: 1000 });
+    xdir = tmp('abx-vexp-'); // session-bundle paths are confined to this exports directory
+    api = createApiServer({ launcher, store, vault, apiKey: KEY, port: 0, rateLimitPerMin: 1000, exportDir: xdir });
     port = (await api.listen()).port;
   });
   afterAll(async () => { await launcher.stopAll(); await api.close(); store.close(); });
@@ -702,7 +703,7 @@ describe('vault API routes', () => {
     const id = await mk('running');
     expect((await call('POST', `/v1/profiles/${id}/start`, {})).status).toBe(200);
     expect((await call('POST', `/v1/profiles/${id}/vault`, { enabled: true })).status).toBe(409);
-    const p = join(tmp(), 'r.abxs');
+    const p = join(xdir, 'r.abxs');
     expect((await call('POST', '/v1/export-sessions', { ids: [id], password: 'longenough', path: p })).status).toBe(409);
     await call('POST', `/v1/profiles/${id}/stop`);
   });
@@ -711,10 +712,10 @@ describe('vault API routes', () => {
     const id = await mk('exp');
     mkdirSync(join(store.userDataDir(id), 'Default'), { recursive: true });
     writeFileSync(join(store.userDataDir(id), 'Default', 'Cookies'), 'my-session');
-    const path = join(tmp(), 'out.abxs');
+    const path = join(xdir, 'out.abxs');
     expect((await call('POST', '/v1/export-sessions', { ids: [id], password: 'short', path })).status).toBe(400);
-    expect((await call('POST', '/v1/export-sessions', { ids: [id], password: 'longenough', path: 'relative.abxs' })).status).toBe(400);
-    expect((await call('POST', '/v1/export-sessions', { ids: [id], password: 'longenough', path: join(tmp(), 'x.txt') })).status).toBe(400);
+    expect((await call('POST', '/v1/export-sessions', { ids: [id], password: 'longenough', path: '../escape.abxs' })).status).toBe(400); // traversal out of the exports dir
+    expect((await call('POST', '/v1/export-sessions', { ids: [id], password: 'longenough', path: join(xdir, 'x.txt') })).status).toBe(400);
     expect((await call('POST', '/v1/export-sessions', { ids: ['missing'], password: 'longenough', path })).status).toBe(404);
     let r = await call('POST', '/v1/export-sessions', { ids: [id], password: 'longenough', path });
     expect(r.status).toBe(200); expect(r.json).toMatchObject({ profiles: 1, withData: [id] });
@@ -722,7 +723,7 @@ describe('vault API routes', () => {
     expect((await call('POST', '/v1/export-sessions', { ids: [id], password: 'longenough', path, overwrite: true })).status).toBe(200);
     expect((await call('POST', '/v1/import-sessions', { path, password: 'wrong-password' })).status).toBe(403);
     expect((await call('POST', '/v1/import-sessions', { path: 'rel', password: 'x' })).status).toBe(400);
-    expect((await call('POST', '/v1/import-sessions', { path: join(tmp(), 'none.abxs'), password: 'x' })).status).toBe(404);
+    expect((await call('POST', '/v1/import-sessions', { path: join(xdir, 'none.abxs'), password: 'x' })).status).toBe(400); // generic 'Cannot read bundle' (no existence oracle)
     r = await call('POST', '/v1/import-sessions', { path, password: 'longenough' });
     expect(r.status).toBe(200);
     expect(r.json.errors).toEqual([]);

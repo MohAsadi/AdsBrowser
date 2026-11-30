@@ -415,11 +415,15 @@ describe('robot + workflow', () => {
       { type: 'screenshot', path: '../escape.png', continueOnError: true },
       { type: 'screenshot', path: 'C:/escape.png', continueOnError: true },
       { type: 'screenshot', path: '/abs.png', continueOnError: true },
+      { type: 'screenshot', path: 'con.png', continueOnError: true },
+      { type: 'screenshot', path: 'NUL.jpg', continueOnError: true },
+      { type: 'screenshot', path: 'shots/com1.png', continueOnError: true },
+      { type: 'screenshot', path: 'lpt¹.png', continueOnError: true },
     ] } };
     const r = await post(`/v1/profiles/${id}/workflow`, wf);
     expect(r.status, r.text).toBe(200);
     expect(r.json.vars.answer).toBe(42);
-    expect(r.json.logs.filter((l: any) => l.status === 'error')).toHaveLength(3);
+    expect(r.json.logs.filter((l: any) => l.status === 'error')).toHaveLength(7);
     expect(readFileSync(join(dir, 'screenshots', 'shots', 'ok.png')).toString()).toBe('png-bytes');
     expect(existsSync(join(dir, 'escape.png'))).toBe(false);
     expect(readdirSync(dir)).not.toContain('abs.png');

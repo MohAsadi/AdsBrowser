@@ -24,7 +24,7 @@ export interface VStack {
 }
 
 export interface VStackOpts {
-  dir?: string; password?: string;
+  dir?: string; password?: string; exportDir?: string;
   /** Wrap the vault handed to the Launcher (e.g. to drop afterStop and simulate a crash). The API/route side keeps the real one. */
   launcherVault?: (v: Vault) => Vault;
   /** Run vault.recover() before returning (what main.ts does at startup). */
@@ -38,7 +38,7 @@ export async function startVaultStack(o: VStackOpts = {}): Promise<VStack & { re
   const vault = new Vault({ dataDir: dir, key: store.deriveSubKey('vault'), plainDir: (id) => store.userDataDir(id), eligible: (id) => !store.get(id)?.ephemeral });
   const recovered = o.recover ? await vault.recover() : undefined;
   const launcher = new Launcher({ store, adapter: new StockChromiumAdapter(browserBin), startTimeoutMs: 45000, vault: o.launcherVault ? o.launcherVault(vault) : vault });
-  const api = createApiServer({ launcher, store, vault, apiKey: KEY, port: 0, rateLimitPerMin: 1_000_000, state: { dir, password } });
+  const api = createApiServer({ launcher, store, vault, apiKey: KEY, port: 0, rateLimitPerMin: 1_000_000, state: { dir, password }, ...(o.exportDir ? { exportDir: o.exportDir } : {}) });
   const { port } = await api.listen();
   const base = `http://127.0.0.1:${port}/v1`;
   const call: VStack['call'] = async (method, path, body) => {

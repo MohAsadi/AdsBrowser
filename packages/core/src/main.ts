@@ -30,6 +30,7 @@ import { StatusStore } from './features/status.js';
 import { ExtensionManager } from './features/extensions.js';
 import { createApiServer } from './api/server.js';
 import { Vault } from './vault/vault.js';
+import { processUsesPath } from './vault/liveProbe.js';
 import { createUiServer } from './ui/index.js';
 
 async function main() {
@@ -64,10 +65,23 @@ async function main() {
       }
     : undefined;
   // Profile-data vault (opt-in per profile, or globally with ABX_VAULT=1): browser data dirs encrypted at rest.
-  const vault = new Vault({ dataDir, key: store.deriveSubKey('vault'), plainDir: (id) => store.userDataDir(id), defaultGlobal: process.env.ABX_VAULT === '1', eligible: (id) => !store.get(id)?.ephemeral, audit });
+  let launcherRef: Launcher | undefined;
+  const vault = new Vault({
+    dataDir, key: store.deriveSubKey('vault'), plainDir: (id) => store.userDataDir(id), defaultGlobal: process.env.ABX_VAULT === '1',
+    eligible: (id) => !store.get(id)?.ephemeral, audit,
+    // running OR starting: blocks migrations / data swaps (the launcher's own start goes through beforeStart, which ignores this)
+    isBusy: (id) => launcherRef?.busy(id) === true,
+    // a browser that survived a server restart still uses its run dir: never seal/shred under it (fails closed)
+    isLive: (runPath) => processUsesPath(runPath),
+  });
+  // Permanent deletion (purge, trash expiry, quick-profile wipe) also deletes the sealed file.
+  store.setOnPurge((id) => vault.forget(id));
   const rec = await vault.recover(); // re-seal plaintext left by a crash BEFORE any profile can start
-  if (rec.resealed.length || rec.failed.length) console.warn(`[abx] vault recovery: resealed ${rec.resealed.length}, FAILED ${rec.failed.length} (see GET /v1/vault/status)`);
+  if (rec.resealed.length || rec.failed.length || rec.live.length) console.warn(`[abx] vault recovery: resealed ${rec.resealed.length}, FAILED ${rec.failed.length}, still in use by a live process ${rec.live.length} (see GET /v1/vault/status)`);
+  // Sealed files of profiles that no longer exist (e.g. purged by an older version) are removed.
+  for (const id of await vault.orphans([...store.list(), ...store.list({ trash: true })].map((p) => p.id))) await vault.forget(id).catch(() => undefined);
   const launcher = new Launcher({ store, adapter, audit, extensions, ipLookup, vault });
+  launcherRef = launcher;
   const purged = launcher.purgeStaleQuick(); // leftovers of quick profiles from a crashed session
   if (purged.length) console.warn(`[abx] Removed ${purged.length} stale quick profile(s).`);
   if (!(await adapter.locate())) console.warn('[abx] No engine found at ABX_ENGINE_PATH: profiles can be managed but not started.');

@@ -49,6 +49,9 @@
         <button type="button" id="btn-import">Import...</button>
         <button type="button" id="btn-statuses">Statuses...</button>
         <button type="button" id="btn-ext">Extensions...</button>
+        <button type="button" id="btn-vault">Vault...</button>
+        <button type="button" id="btn-sessions">Sessions...</button>
+        <button type="button" id="btn-security">Security...</button>
         <button type="button" id="btn-settings">Settings...</button>
       </div>
 
@@ -294,6 +297,63 @@
     <div class="row"><button type="button" id="ls-import" class="primary">Import localStorage</button></div>
     <p id="ls-msg" role="status"></p>
     <div class="actions"><button type="button" id="ls-close">Close</button></div>
+  </dialog>
+
+  <dialog id="dlg-vault" class="wide" aria-labelledby="va-title">
+    <h2 id="va-title">Data vault</h2>
+    <p class="hint">The vault keeps each profile's browser data (logins, cookies, history) encrypted at rest and only unpacks it while the profile runs. Changing it needs the profile to be stopped. A profile with no setting of its own follows the global default; the global default applies from the next start.</p>
+    <p id="va-global"></p>
+    <div class="row">
+      <button type="button" id="va-global-on">Global default: on</button>
+      <button type="button" id="va-global-off">Global default: off</button>
+    </div>
+    <div id="va-attention"></div>
+    <div id="va-list"></div>
+    <p id="va-msg" role="status"></p>
+    <div class="actions"><button type="button" id="va-close">Close</button></div>
+  </dialog>
+
+  <dialog id="dlg-sessions" class="wide" aria-labelledby="ss-title">
+    <h2 id="ss-title">Session bundles</h2>
+    <p class="hint">An encrypted .abxs file carries profiles and, optionally, their browser data (logged-in sessions). The file is written and read by the API server on this machine, so type an absolute path. The profiles must be stopped. Anyone with the file and its password gets the sessions: keep both safe.</p>
+    <form id="ss-export" autocomplete="off">
+      <fieldset>
+        <legend>Export</legend>
+        <div id="ss-profiles" class="ext"></div>
+        <label>File path (absolute, ends in .abxs) <input id="ss-path" required maxlength="1024" spellcheck="false" placeholder="C:\backups\sessions.abxs"></label>
+        <label>Bundle password (min 8 characters) <input id="ss-pw" type="password" required minlength="8" maxlength="256" autocomplete="new-password" spellcheck="false"></label>
+        <label class="inline"><input id="ss-data" type="checkbox" checked> Include browser data (cookies, logins, extensions data). Unticked exports the profile settings only.</label>
+        <label>Max size per profile, MB (1-4096; empty = server default) <input id="ss-max" type="number" min="1" max="4096" step="1"></label>
+        <label>If a profile is bigger <select id="ss-over"><option value="error">Fail the export</option><option value="skip">Skip that profile</option></select></label>
+        <label class="inline"><input id="ss-overwrite" type="checkbox"> Overwrite the file if it exists</label>
+        <p class="hint">Large profiles take time and disk space: the data is archived, encrypted and written in one go. Exports of very large profiles can fail on the size cap; raise it or skip them.</p>
+        <div class="row"><button type="submit" class="primary" id="ss-export-go">Export</button></div>
+      </fieldset>
+    </form>
+    <form id="ss-import" autocomplete="off">
+      <fieldset>
+        <legend>Import</legend>
+        <label>File path <input id="ss-ipath" required maxlength="1024" spellcheck="false"></label>
+        <label>Bundle password <input id="ss-ipw" type="password" required maxlength="256" autocomplete="off" spellcheck="false"></label>
+        <p class="hint">Imported profiles are created as new profiles; name clashes get an "(imported)" suffix.</p>
+        <div class="row"><button type="submit" class="primary" id="ss-import-go">Import</button></div>
+      </fieldset>
+    </form>
+    <div id="ss-result"></div>
+    <p id="ss-msg" role="status"></p>
+    <div class="actions"><button type="button" id="ss-close">Close</button></div>
+  </dialog>
+
+  <dialog id="dlg-security" aria-labelledby="sc-title">
+    <h2 id="sc-title">Security</h2>
+    <p>Store key derivation: <strong id="sc-kdf">...</strong></p>
+    <p id="sc-hint" class="hint"></p>
+    <form id="sc-form" autocomplete="off" hidden>
+      <label>Master password <input id="sc-pw" type="password" required maxlength="256" autocomplete="off" spellcheck="false"></label>
+      <div class="row"><button type="submit" class="primary" id="sc-upgrade">Upgrade to Argon2id</button></div>
+    </form>
+    <p id="sc-msg" role="status"></p>
+    <div class="actions"><button type="button" id="sc-close">Close</button></div>
   </dialog>
 
   <dialog id="dlg-pw" aria-labelledby="pw-title">

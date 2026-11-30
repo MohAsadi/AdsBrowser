@@ -1,6 +1,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import type { Launcher } from '../launcher/launcher.js';
 import { LauncherError } from '../launcher/launcher.js';
 import type { Profile, ProfileData, ProfileStore } from '../store/profileStore.js';
@@ -49,6 +51,8 @@ export interface ApiOptions {
   changeIp?: { allowPrivate?: boolean; call?: (url: string, o: ChangeIpOptions) => Promise<ChangeIpResult>; clock?: Clock; dnsLookup?: ChangeIpOptions['dnsLookup'] };
   /** Profile-data vault + session bundles (routes /v1/vault/*, /v1/profiles/:id/vault, /v1/export-sessions, /v1/import-sessions). Off when omitted. */
   vault?: Vault;
+  /** Directory session bundles are exported to / imported from (default ABX_EXPORT_DIR, else <state.dir>/exports). */
+  exportDir?: string;
   /** Auto-expire trash per the trashRetentionDays setting: sweep at startup and every intervalMs (default 1 hour). Off when omitted. */
   trashSweep?: { intervalMs?: number; now?: () => number };
 }
@@ -106,18 +110,19 @@ export function createApiServer(opts: ApiOptions) {
     return a || b;
   }
 
-  // Pre-auth failure throttle: after AUTH_FREE failures the whole API answers 429 for an exponentially growing window
-  // (1s, 2s, 4s ... max 60s), and the compare is skipped while blocked so guesses cannot be tried during the window.
-  const AUTH_FREE = 10;
-  const auth = { n: 0, last: 0, until: 0 };
-  function authBlocked(): number {
+  // Failed-auth handling. The key compare ALWAYS runs first, so a correct key is never rejected because of earlier
+  // failures (no lockout => no DoS of the legitimate client by a local process). Failed attempts only pay a small
+  // constant delay with bounded concurrency; counters feed a rate-limited audit record (counts only, no secrets).
+  const AUTH_DELAY_MS = 100, AUTH_MAX_PENDING = 32;
+  const auth = { pending: 0, failures: 0, lastLog: 0 };
+  async function authFailed(): Promise<never> {
+    auth.failures++;
     const now = Date.now();
-    if (auth.n > 0 && now - auth.last > 10 * 60_000) auth.n = 0;
-    return now < auth.until ? Math.ceil((auth.until - now) / 1000) : 0;
-  }
-  function authFailed() {
-    auth.n++; auth.last = Date.now();
-    if (auth.n >= AUTH_FREE) auth.until = auth.last + Math.min(60_000, 1000 * 2 ** (auth.n - AUTH_FREE));
+    if (now - auth.lastLog > 60_000) { auth.lastLog = now; opts.audit?.record('auth.failed', { failuresSinceStart: auth.failures }); }
+    if (auth.pending >= AUTH_MAX_PENDING) throw new HttpError(429, 'Too many failed authentications');
+    auth.pending++;
+    try { await new Promise((r) => setTimeout(r, AUTH_DELAY_MS)); } finally { auth.pending--; }
+    throw new HttpError(401, 'Unauthorized');
   }
 
   function send(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}) {
@@ -150,7 +155,8 @@ export function createApiServer(opts: ApiOptions) {
 
   const features = createFeatures({ opts, send, readBody, requireProfile });
   const validateData = (b: unknown, partial: boolean) => validateProfileData(obj(b, 'body'), partial, features.profileDeps());
-  const vaultApi = opts.vault ? createVaultRoutes({ vault: opts.vault, store: opts.store, launcher: opts.launcher, audit: opts.audit, send, readBody, requireProfile, validateProfile: (raw) => validateData(raw, false) as ProfileData }) : undefined;
+  const exportDir = resolve(opts.exportDir ?? process.env.ABX_EXPORT_DIR ?? (opts.state?.dir ? join(opts.state.dir, 'exports') : join(tmpdir(), 'abx-exports')));
+  const vaultApi = opts.vault ? createVaultRoutes({ exportDir, vault: opts.vault, store: opts.store, launcher: opts.launcher, audit: opts.audit, send, readBody, requireProfile, validateProfile: (raw) => validateData(raw, false) as ProfileData }) : undefined;
 
   /** Map a PATCH onto history events (never throws). */
   function recordDiff(a: Profile, b: Profile) {
@@ -172,7 +178,7 @@ export function createApiServer(opts: ApiOptions) {
     const [, r1, id, action] = parts;
 
     if (r1 === 'status' && parts.length === 2 && method === 'GET') {
-      return send(res, 200, { ok: true, engine: opts.launcher.engineId, running: opts.launcher.list().length, kdf: opts.store.kdfName() });
+      return send(res, 200, { ok: true, engine: opts.launcher.engineId, running: opts.launcher.list().length, kdf: opts.store.kdfName(), exportDir });
     }
     if (vaultApi && (await vaultApi.handle(req, res, url, parts.slice(1), method))) return;
     if (await features.handle(req, res, url, parts.slice(1), method)) return;
@@ -254,12 +260,9 @@ export function createApiServer(opts: ApiOptions) {
       if (!hn || !LOOPBACK_HOSTS.has(hn)) throw new HttpError(403, 'Forbidden host');
       // This API is for programs, not browsers: refuse any cross-origin / preflight traffic.
       if (req.headers.origin !== undefined || req.method === 'OPTIONS') throw new HttpError(403, 'Browser requests are not allowed');
-      const wait = authBlocked();
-      if (wait) return send(res, 429, { error: 'Too many failed authentications' }, { 'retry-after': String(wait) });
       const m = /^Bearer (.+)$/.exec(req.headers.authorization ?? '');
       if (!m) throw new HttpError(401, 'Unauthorized'); // no credential presented: not a guess, not counted
-      if (!safeEqual(m[1], opts.apiKey)) { authFailed(); throw new HttpError(401, 'Unauthorized'); }
-      auth.n = 0; auth.until = 0;
+      if (!safeEqual(m[1], opts.apiKey)) await authFailed();
       if (rateLimited(req)) throw new HttpError(429, 'Rate limit exceeded');
       await route(req, res);
     })().catch((e) => {

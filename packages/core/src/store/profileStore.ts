@@ -3,14 +3,15 @@ import type { DatabaseSync as DB } from 'node:sqlite';
 // Loaded via require: Vite/Vitest strips the 'node:' prefix from a static import of this newer builtin.
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { ARGON2_DEFAULT, KdfParamError, decrypt, deriveKey, deriveKeyArgon2id, encrypt, parseKdfParams, serializeKdfParams } from './crypto.js';
+import { secureRemove } from '../vault/archive.js';
+import { ARGON2_DEFAULT, KdfParamError, decrypt, deriveKey, deriveKeyArgon2id, deriveKeyScryptAsync, encrypt, parseKdfParams, serializeKdfParams } from './crypto.js';
 import type { FingerprintConfig, ProxyConfig } from '../engine/adapter.js';
 import type { AuditSink } from '../features/audit.js';
 import type { StatusStore } from '../features/status.js';
 import { decryptCompat, encryptAad } from './aead.js';
-import { checkPassword, hashPassword, type PasswordLock } from '../features/password.js';
+import { checkPassword, checkPasswordAsync, hashPassword, hashPasswordAsync, type PasswordLock } from '../features/password.js';
 import { validateBookmarks, validateExtensionIds, validateStartPages } from '../features/validate.js';
 
 export interface ProfileBookmark { title: string; url: string; folder?: string }
@@ -50,6 +51,8 @@ export interface ProfileStoreOptions {
   statuses?: StatusStore;
   /** ProfileStore.open only: KDF for a NEW store (default 'argon2id'). Existing stores keep their own KDF. */
   kdf?: 'argon2id' | 'scrypt';
+  /** Called by purge() (incl. the trash sweep) after the row + data dir are gone, e.g. to delete the profile's sealed vault file. Errors are audited, never thrown. */
+  onPurge?: (id: string) => void | Promise<void>;
 }
 
 /** @internal state handed to the constructor by ProfileStore.open(). */
@@ -69,12 +72,16 @@ export class ProfileStore {
   private key: Buffer;
   private readonly audit?: AuditSink;
   private readonly statuses?: StatusStore;
+  private onPurge?: (id: string) => void | Promise<void>;
+  /** Master key the purpose subkeys were originally derived from (see deriveSubKey); undefined = the master key itself. */
+  private subBase?: Buffer;
 
   /** Synchronous open: new stores and legacy stores use scrypt. Argon2id stores need ProfileStore.open(). */
   constructor(private readonly root: string, password: string, opts: ProfileStoreOptions = {}, pre?: PreOpened) {
     this.audit = opts.audit;
     this.statuses = opts.statuses;
-    if (pre) { this.db = pre.db; this.key = pre.key; return; }
+    this.onPurge = opts.onPurge;
+    if (pre) { this.db = pre.db; this.key = pre.key; this.afterKeyVerified(); return; }
     this.db = ProfileStore.openDb(root);
     if (ProfileStore.meta(this.db, 'kdf')) { this.db.close(); throw new KdfMismatchError(); }
     const row = ProfileStore.meta(this.db, 'salt');
@@ -87,7 +94,35 @@ export class ProfileStore {
     if (chk) {
       try { decrypt(this.key, Buffer.from(chk)); } catch { this.db.close(); throw new Error(WRONG_PW); }
     } else this.db.prepare('INSERT INTO meta VALUES (?,?)').run('check', encrypt(this.key, 'ok'));
+    this.afterKeyVerified();
   }
+
+  /** Load the wrapped subkey base and re-encrypt any legacy (no-AAD) rows so a rolled-back/swapped legacy copy stops being accepted. */
+  private afterKeyVerified(): void {
+    const sb = ProfileStore.meta(this.db, 'subkey_base');
+    if (sb) {
+      try { this.subBase = Buffer.from(decryptCompat(this.key, Buffer.from(sb), 'meta|subkey_base').plain, 'hex'); }
+      catch { this.db.close(); throw new Error('Corrupt store (subkey base cannot be read)'); }
+      if (this.subBase.length !== 32) { this.db.close(); throw new Error('Corrupt store (bad subkey base)'); }
+    }
+    const rows = this.db.prepare('SELECT id, data FROM profiles').all() as Array<{ id: string; data: Uint8Array }>;
+    const legacy: Array<{ id: string; plain: string }> = [];
+    for (const r of rows) {
+      let d: { plain: string; legacy: boolean };
+      try { d = decryptCompat(this.key, Buffer.from(r.data), r.id); } catch { continue; } // corrupt/swapped row: surfaces on access, never blocks opening
+      if (d.legacy) legacy.push({ id: r.id, plain: d.plain });
+    }
+    if (!legacy.length) return;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const upd = this.db.prepare('UPDATE profiles SET data=? WHERE id=?');
+      for (const l of legacy) upd.run(encryptAad(this.key, l.plain, l.id), l.id);
+      this.db.exec('COMMIT');
+    } catch (e) { try { this.db.exec('ROLLBACK'); } catch { /* ignore */ } throw e; }
+  }
+
+  /** Called by purge()/trash sweep. Wire to vault.forget(id) so the sealed file dies with the profile. */
+  setOnPurge(fn: ((id: string) => void | Promise<void>) | undefined): void { this.onPurge = fn; }
 
   private static openDb(root: string): DB {
     mkdirSync(root, { recursive: true });
@@ -149,12 +184,16 @@ export class ProfileStore {
    * Migrate a legacy scrypt store to Argon2id: verifies `password`, snapshots the db (VACUUM INTO store.db.scrypt-backup[-n]),
    * then re-encrypts every row (trashed included) under a fresh salt/key and swaps meta in ONE transaction.
    * On any failure the transaction is rolled back and the old key stays active. No-op for Argon2id stores.
+   * Purpose subkeys (vault/audit) stay STABLE: the old master key is stored wrapped under the new one ('subkey_base') and
+   * deriveSubKey keeps deriving from it, so sealed vault files, vault config and the keyed audit chain survive the upgrade.
+   * The returned `backupPath` is a copy of the old store protected only by the WEAK legacy KDF: delete it with
+   * removeKdfBackup() (or pass { removeBackup: true }) once you have verified the upgraded store.
    */
-  async upgradeKdf(password: string): Promise<{ upgraded: boolean; backupPath?: string }> {
+  async upgradeKdf(password: string, o: { removeBackup?: boolean } = {}): Promise<{ upgraded: boolean; backupPath?: string }> {
     if (this.kdfName() === 'argon2id') return { upgraded: false };
     const oldSalt = ProfileStore.meta(this.db, 'salt');
     if (!oldSalt) throw new Error('Corrupt store (missing salt)');
-    const cur = deriveKey(password, Buffer.from(oldSalt));
+    const cur = await deriveKeyScryptAsync(password, Buffer.from(oldSalt));
     if (cur.length !== this.key.length || !timingSafeEqual(cur, this.key)) throw new Error(WRONG_PW);
     const newSalt = randomBytes(16);
     const newKey = await deriveKeyArgon2id(password, newSalt, ARGON2_DEFAULT);
@@ -170,15 +209,35 @@ export class ProfileStore {
       setMeta.run('salt', newSalt);
       setMeta.run('kdf', serializeKdfParams(ARGON2_DEFAULT));
       setMeta.run('check', encrypt(newKey, 'ok'));
+      const base = this.subBase ?? this.key;
+      setMeta.run('subkey_base', encryptAad(newKey, base.toString('hex'), 'meta|subkey_base'));
       this.db.exec('COMMIT');
+      this.subBase = Buffer.from(base);
     } catch (e) { try { this.db.exec('ROLLBACK'); } catch { /* ignore */ } throw e; }
     this.key = newKey;
     this.audit?.record('store.kdf_upgraded', { kdf: 'argon2id' });
-    return { upgraded: true, backupPath };
+    if (o.removeBackup) await this.removeKdfBackup();
+    return { upgraded: true, backupPath: o.removeBackup ? undefined : backupPath };
+  }
+
+  /**
+   * Securely delete the weak-KDF snapshot(s) store.db.scrypt-backup[-n] left by upgradeKdf(). Only allowed on an Argon2id
+   * store and only after every row decrypts under the current key. Returns the removed file names.
+   */
+  async removeKdfBackup(): Promise<string[]> {
+    if (this.kdfName() !== 'argon2id') throw new Error('Nothing to remove: the store has not been upgraded');
+    for (const r of this.db.prepare('SELECT id, data FROM profiles').all() as Array<{ id: string; data: Uint8Array }>) decryptCompat(this.key, Buffer.from(r.data), r.id);
+    const out: string[] = [];
+    for (const f of readdirSync(this.root)) {
+      if (!/^store\.db\.scrypt-backup(-\d+)?$/.test(f)) continue;
+      if (await secureRemove(join(this.root, f))) out.push(f);
+    }
+    if (out.length) this.audit?.record('store.kdf_backup_removed', { files: out.length });
+    return out;
   }
 
   /** Purpose-bound 32-byte key derived from the master key (HMAC-SHA256); the master key itself never leaves the store. */
-  deriveSubKey(label: string): Buffer { return createHmac('sha256', this.key).update(`abx-subkey-v1|${label}`).digest(); }
+  deriveSubKey(label: string): Buffer { return createHmac('sha256', this.subBase ?? this.key).update(`abx-subkey-v1|${label}`).digest(); }
 
   userDataDir(id: string) { return join(this.root, 'profiles-data', id); }
 
@@ -298,6 +357,40 @@ export class ProfileStore {
     this.audit?.record('profile.password_removed', { profileId: id });
   }
 
+  /** Non-blocking verifyPassword (hot path on every locked start). */
+  async verifyPasswordAsync(id: string, pw?: string): Promise<boolean> {
+    const lock = this.readStored(id)?.lock;
+    return !lock || (await checkPasswordAsync(lock, pw));
+  }
+
+  /** Non-blocking setPassword; same semantics and stored format. */
+  async setPasswordAsync(id: string, newPassword: string, oldPassword?: string): Promise<void> {
+    const cur = this.readStored(id);
+    if (!cur) throw new Error('No such profile');
+    if (cur.lock && !(await checkPasswordAsync(cur.lock, oldPassword))) {
+      this.audit?.record('profile.password_change_denied', { profileId: id });
+      throw new ProfilePasswordError();
+    }
+    const lock = await hashPasswordAsync(newPassword);
+    // The lock may have changed while we were hashing; refuse rather than overwrite it blindly.
+    if (this.readStored(id)?.lock?.hash !== cur.lock?.hash) throw new ProfilePasswordError();
+    this.rawUpdate(id, (d) => ({ ...d, lock }));
+    this.audit?.record(cur.lock ? 'profile.password_changed' : 'profile.password_set', { profileId: id });
+  }
+
+  async removePasswordAsync(id: string, oldPassword: string): Promise<void> {
+    const cur = this.readStored(id);
+    if (!cur) throw new Error('No such profile');
+    if (!cur.lock) return;
+    if (!(await checkPasswordAsync(cur.lock, oldPassword))) {
+      this.audit?.record('profile.password_change_denied', { profileId: id });
+      throw new ProfilePasswordError();
+    }
+    if (this.readStored(id)?.lock?.hash !== cur.lock.hash) throw new ProfilePasswordError();
+    this.rawUpdate(id, (d) => { const { lock: _l, ...rest } = d; return rest; });
+    this.audit?.record('profile.password_removed', { profileId: id });
+  }
+
   trash(id: string) { this.db.prepare('UPDATE profiles SET deleted_at=? WHERE id=?').run(Date.now(), id); this.audit?.record('profile.trash', { profileId: id }); }
   restore(id: string) { this.db.prepare('UPDATE profiles SET deleted_at=NULL WHERE id=?').run(id); this.audit?.record('profile.restore', { profileId: id }); }
 
@@ -306,6 +399,10 @@ export class ProfileStore {
     this.db.prepare('DELETE FROM profiles WHERE id=?').run(id);
     rmSync(this.userDataDir(id), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     this.audit?.record('profile.purge', { profileId: id });
+    if (this.onPurge) {
+      const fail = (e: unknown) => { try { this.audit?.record('profile.purge_hook_failed', { profileId: id, error: (e as Error)?.message }); } catch { /* ignore */ } };
+      try { void Promise.resolve(this.onPurge(id)).catch(fail); } catch (e) { fail(e); }
+    }
   }
 
   /**

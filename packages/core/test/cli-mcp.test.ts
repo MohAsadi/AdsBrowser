@@ -150,7 +150,7 @@ describe('MCP', () => {
   });
   it('tools/list per access level', async () => {
     const read = await names('read');
-    expect(read).toEqual(['get_audit_log', 'get_profile', 'get_settings', 'list_extensions', 'list_history', 'list_profiles', 'list_rotations', 'list_statuses', 'list_templates', 'profile_state', 'sync_status', 'verify_extension']);
+    expect(read).toEqual(['get_audit_log', 'get_kdf', 'get_profile', 'get_settings', 'list_extensions', 'list_history', 'list_profiles', 'list_rotations', 'list_statuses', 'list_templates', 'profile_state', 'sync_status', 'vault_status', 'verify_extension']);
     const rw = await names('readwrite');
     expect(rw).toContain('start_profile'); expect(rw).toContain('update_profile'); expect(rw).not.toContain('purge_profile');
     expect(await names('full')).toContain('purge_profile');

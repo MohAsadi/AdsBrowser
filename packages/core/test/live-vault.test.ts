@@ -4,7 +4,7 @@
  * Real Launcher + real Vault + real HTTP API in-process. Skipped when no browser is installed.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { browserBin, ev, goto, html, openPage, site, until, killPid, processesWith, type Site } from './live-support.js';
 import { startVaultStack, filesContaining, entriesOf, type VStack } from './live-vault-support.js';
@@ -45,12 +45,14 @@ d('live: vault wired into the launcher', () => {
 
   const runDir = (id: string) => join(s.dir, 'run', id);
   const plain = (id: string) => s.store.userDataDir(id);
+  // plaintext removal is rename -> shred -> delete: wait for the renamed "<id>.rm-*" tree to disappear too
+  const runGone = (id: string) => !existsSync(runDir(id)) && !readdirSync(join(s.dir, 'run')).some((n) => n.startsWith(id));
   const sealed = (id: string) => join(s.dir, 'vault', `${id}.abxv`);
   const stopAndWait = async (id: string) => {
     const t0 = Date.now();
     const r = await s.call('POST', `/profiles/${id}/stop`, {});
     expect(r.s).toBe(200);
-    await until('run dir gone (sealed)', () => !existsSync(runDir(id)), 150000, 250);
+    await until('run dir gone (sealed)', () => runGone(id), 150000, 250);
     return Date.now() - t0;
   };
 
@@ -112,7 +114,7 @@ d('live: vault wired into the launcher', () => {
     expect(existsSync(runDir(id))).toBe(true);
     await killPid(info.pid);                                          // terminate the exact PID we got from the launcher (tree)
     await until('launcher noticed exit', () => !s.launcher.status(id).running, 20000, 100);
-    await until('run dir re-sealed after abrupt kill', () => !existsSync(runDir(id)), 30000, 100);
+    await until('run dir re-sealed after abrupt kill', () => runGone(id), 30000, 100);
     expect(entriesOf(plain(id))).toEqual([]);
     expect(filesContaining(s.dir, [COOKIE_VALUE, LS_VALUE])).toEqual([]);
     // still startable afterwards, and the previously sealed session is intact

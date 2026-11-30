@@ -48,6 +48,10 @@ export class LauncherError extends Error {
 }
 
 interface Entry {
+  /** Set when stop/kill began, so an emulation-session close during our own shutdown is not treated as a loss. */
+  stopping?: boolean;
+  /** Emulation reported a failure for some target (that target was closed: fail closed). */
+  degraded?: boolean;
   forwarder?: LocalForwarder; cdp?: CdpClient; emu?: EmulationHandle; child: ChildProcess; info?: RunningInfo;
   exited: boolean; exitWaiters: Array<() => void>;
   /** doStart has begun executing (false while merely queued behind oneByOne). */
@@ -159,9 +163,11 @@ export class Launcher {
         await entry.cdp?.close().catch(() => undefined);
         await this.kill(entry).catch(() => undefined);
         await entry.forwarder?.stop().catch(() => undefined);
-        if (this.entries.get(profileId) === entry) this.entries.delete(profileId);
+        // Only the owning entry may seal: if a newer start already took over this profile it may have the vault open.
+        const owner = this.entries.get(profileId) === entry;
+        if (owner) this.entries.delete(profileId);
         // afterStop is a no-op unless the vault had opened this profile.
-        await this.opts.vault?.afterStop(profileId).catch(() => undefined);
+        if (owner || !this.entries.has(profileId)) await this.opts.vault?.afterStop(profileId).catch(() => undefined);
       }
     }
   }
@@ -170,7 +176,7 @@ export class Launcher {
     const profile = this.opts.store.get(profileId);
     if (!profile) throw new LauncherError('not_found', 'No such profile');
     if (profile.deletedAt) throw new LauncherError('trashed', 'Profile is in trash');
-    if (profile.passwordProtected && !this.opts.store.verifyPassword(profileId, o.password)) {
+    if (profile.passwordProtected && !(await this.opts.store.verifyPasswordAsync(profileId, o.password))) {
       this.opts.audit?.record('launch.locked', { profileId });
       throw new LauncherError('locked', 'Profile is password protected: wrong or missing password');
     }
@@ -248,7 +254,7 @@ export class Launcher {
       if (this.entries.get(profileId) === entry) this.entries.delete(profileId);
       entry.emu?.dispose();
       void entry.cdp?.close();
-      this.afterExit(profileId);
+      this.afterExit(profileId, entry);
       for (const w of entry.exitWaiters.splice(0)) w();
     });
     const deadline = Date.now() + (this.opts.startTimeoutMs ?? 30000);
@@ -276,8 +282,17 @@ export class Launcher {
         entry.cdp = c; // kept open for the browser's lifetime when emulating: overrides vanish with the session
         this.checkCancelled(entry);
         if (emulate) {
-          const h = await applyEmulation(c, fp);
+          const h = await applyEmulation(c, fp, {
+            onFailure: (err, t) => { entry.degraded = true; this.opts.audit?.record('emulation.degraded', { profileId, error: err.message, target: t.type }); },
+          });
           entry.emu = h;
+          // If the CDP session that holds the overrides is lost, EVERY target silently reverts to the real values:
+          // fail closed by stopping the profile (unless we are already shutting it down).
+          h.onClosed(() => {
+            if (entry.stopping || entry.exited || entry.cancelled) return;
+            this.opts.audit?.record('emulation.session_lost', { profileId });
+            void this.stop(profileId).catch(() => undefined);
+          });
           if (h.failures.length) throw new Error('emulation failed: ' + h.failures.slice(0, 5).join('; '));
         }
         this.checkCancelled(entry);
@@ -341,6 +356,7 @@ export class Launcher {
 
   /** Graceful tree kill, then forced. Resolves when the process has exited. */
   private async kill(entry: Entry): Promise<void> {
+    entry.stopping = true;
     entry.emu?.dispose();
     void entry.cdp?.close();
     const child = entry.child;
@@ -392,9 +408,9 @@ export class Launcher {
       return true;
     }
     await this.kill(e);
-    this.entries.delete(profileId);
+    if (this.entries.get(profileId) === e) this.entries.delete(profileId); // never drop a newer start's entry
     this.opts.audit?.record('launch.stop', { profileId });
-    this.afterExit(profileId);
+    this.afterExit(profileId, e);
     return true;
   }
 
@@ -415,7 +431,10 @@ export class Launcher {
   purgeStaleQuick(): string[] { return this.opts.store.purgeEphemeral(this.list().map((r) => r.profileId)); }
 
   /** Called once a profile's browser has exited: wipe ephemeral profiles. */
-  private afterExit(profileId: string) {
+  private afterExit(profileId: string, entry: Entry) {
+    // A newer start now owns this profile (an old child exiting late must not seal/purge a live profile's data).
+    const cur = this.entries.get(profileId);
+    if (cur && cur !== entry) return;
     // Seal first (quick/ephemeral profiles are never vaulted, so this is a no-op for them).
     void this.opts.vault?.afterStop(profileId).catch((e) => this.opts.audit?.record('vault.seal_failed', { profileId, error: (e as Error).message }));
     try {

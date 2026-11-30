@@ -9,8 +9,8 @@
  * All error messages are fixed text; internals are never echoed.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { existsSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, resolve, sep } from 'node:path';
 import type { Profile, ProfileData, ProfileStore } from '../store/profileStore.js';
 import type { Launcher } from '../launcher/launcher.js';
 import type { AuditLog } from '../features/audit.js';
@@ -20,6 +20,8 @@ import { bad, bool, exact, int, oneOf, str, strArr, type O } from './validate.js
 import { VaultError, exportSessionBundle, importSessionBundle, type Vault, type SessionDataIO } from '../vault/index.js';
 
 export interface VaultRouteDeps {
+  /** All bundle paths are confined to this directory (created on demand). */
+  exportDir: string;
   vault: Vault;
   store: ProfileStore;
   launcher: Launcher;
@@ -40,7 +42,7 @@ function vaultHttp(e: unknown): never {
     throw new HttpError(e.code === 'bad-password' || e.code === 'auth-failed' ? 403 : 400, e.message);
   }
   if (e instanceof VaultError) {
-    const status = e.code === 'busy' || e.code === 'leftover' ? 409
+    const status = e.code === 'busy' || e.code === 'leftover' || e.code === 'exists' ? 409
       : e.code === 'too-large' ? 413
       : e.code === 'not-found' ? 404
       : e.code === 'auth-failed' ? 403
@@ -50,11 +52,25 @@ function vaultHttp(e: unknown): never {
   throw e;
 }
 
-function pathOf(b: O, mustHaveExt: boolean): string {
+const fold = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
+const inside = (root: string, p: string) => fold(p) === fold(root) || fold(p).startsWith(fold(root.endsWith(sep) ? root : root + sep));
+
+/** Resolve a bundle path inside exportDir (relative paths are resolved there). Rejects UNC/device paths and traversal. */
+function pathOf(b: O, mustHaveExt: boolean, exportDir: string, create: boolean): string {
   const p = str(b, 'path', { min: 1, max: 1024 })!;
-  if (!isAbsolute(p) || p.includes('\0')) bad('path must be an absolute file path');
-  const r = resolve(p);
+  const fail = (): never => bad(create ? 'path not allowed (must be inside the export directory)' : 'Cannot read bundle');
+  if (p.includes('\0') || /^[\\/]{2}/.test(p)) fail();
+  if (/(^|[\\/])\.\.([\\/]|$)/.test(p)) fail();
+  let root: string;
+  try { mkdirSync(exportDir, { recursive: true }); root = realpathSync(exportDir); } catch { return fail(); }
+  const r = resolve(root, p);
+  if (!inside(root, r) || fold(r) === fold(root)) fail();
   if (mustHaveExt && !r.toLowerCase().endsWith(EXT)) bad(`path must end with ${EXT}`);
+  try {
+    if (create) mkdirSync(dirname(r), { recursive: true });
+    const real = existsSync(r) ? realpathSync(r) : resolve(realpathSync(dirname(r)), r.slice(dirname(r).length + 1));
+    if (!inside(root, real)) fail();
+  } catch (e) { if (e instanceof HttpError) throw e; fail(); }
   return r;
 }
 
@@ -106,9 +122,8 @@ export function createVaultRoutes(d: VaultRouteDeps) {
         const ids = strArr(b, 'ids', { max: MAX_EXPORT_PROFILES, itemMax: 100, min: 1 })!;
         if (new Set(ids).size !== ids.length) bad('ids must be distinct');
         const password = str(b, 'password', { min: 8, max: 256 })!;
-        const out = pathOf(b, true);
+        const out = pathOf(b, true, d.exportDir, true);
         const overwrite = bool(b, 'overwrite') === true;
-        if (!overwrite && existsSync(out)) throw new HttpError(409, 'File exists (pass overwrite:true to replace it)');
         const mb = int(b, 'maxMBPerProfile', { min: 1, max: 4096, optional: true });
         const oversize = oneOf(b, 'oversize', ['error', 'skip'] as const);
         const profiles = ids.map((id) => d.requireProfile(id));
@@ -117,6 +132,7 @@ export function createVaultRoutes(d: VaultRouteDeps) {
           includeData: bool(b, 'includeData') !== false,
           ...(mb ? { maxBytesPerProfile: mb * 1024 * 1024 } : {}),
           oversize: oversize ?? 'error',
+          overwrite, // false => exclusive create (no TOCTOU): VaultError 'exists' -> 409
         });
         d.audit?.record('sessions.export', { profiles: r.profiles, withData: r.withData.length });
         send(res, 200, r);
@@ -126,10 +142,11 @@ export function createVaultRoutes(d: VaultRouteDeps) {
       if (r1 === 'import-sessions' && segs.length === 1) {
         if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
         const b = await need(req); exact(b, ['path', 'password'], 'body');
-        const file = pathOf(b, false);
+        const file = pathOf(b, false, d.exportDir, false);
         const password = str(b, 'password', { min: 1, max: 256 })!;
         const names = nameSet();
-        const r = await importSessionBundle(file, password, {
+        let r;
+        try { r = await importSessionBundle(file, password, {
           io: vault.dataIO(),
           createProfile: (src) => {
             const raw: O = { name: src.name, fingerprint: src.fingerprint, tags: src.tags };
@@ -144,7 +161,11 @@ export function createVaultRoutes(d: VaultRouteDeps) {
             names.add(name.trim().toLowerCase());
             return { id: p.id, name: p.name };
           },
-        });
+        }); } catch (e) {
+          // not-found / too-large / io must not become a file-existence or size oracle
+          if (e instanceof VaultError && ['not-found', 'too-large', 'io'].includes(e.code)) throw new HttpError(400, 'Cannot read bundle');
+          throw e;
+        }
         d.audit?.record('sessions.import', { created: r.created.length, errors: r.errors.length });
         send(res, 200, r);
         return true;

@@ -150,6 +150,11 @@ export function parseProxy(input: string): ProxyConfig {
 
 // ---- main ----
 
+// eslint-disable-next-line no-control-regex
+const CTRL_ALL = /[\u0000-\u001f\u007f-\u009f]/;
+// eslint-disable-next-line no-control-regex
+const CTRL_TEXT = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/; // tab/LF/CR allowed in notes
+
 const norm = (h: string) => h.toLowerCase().replace(/[^a-z0-9]/g, '');
 
 function normalizeUrl(u: string): string {
@@ -217,7 +222,7 @@ export function parseBulkRecords(records: { line: number; cells: string[] }[], d
       if (!name) return fail('Empty profile name');
       if (name.length > MAX_NAME_LENGTH) return fail(`Name longer than ${MAX_NAME_LENGTH} characters`);
       // eslint-disable-next-line no-control-regex
-      if (/[\u0000-\u001f]/.test(name)) return fail('Name contains control characters');
+      if (CTRL_ALL.test(name)) return fail('Name contains control characters');
 
       const osRaw = get('os').toLowerCase();
       type OS = 'windows' | 'macos' | 'linux';
@@ -231,10 +236,13 @@ export function parseBulkRecords(records: { line: number; cells: string[] }[], d
       const urlsRaw = get('startUrls');
       const urls = urlsRaw ? urlsRaw.split(/[\s|]+/).filter(Boolean) : [];
       if (urls.length > MAX_START_TABS) return fail(`Too many start tabs (${urls.length} > ${MAX_START_TABS})`);
+      if (urls.some((u) => CTRL_ALL.test(u))) return fail('Start URL contains control characters');
       const startTabs = urls.map(normalizeUrl);
 
       const proxyRaw = get('proxy');
+      if (CTRL_ALL.test(proxyRaw)) return fail('Proxy contains control characters');
       const proxy = proxyRaw ? parseProxy(proxyRaw) : undefined;
+      if (proxy && [proxy.host, proxy.username, proxy.password].some((x) => typeof x === 'string' && CTRL_ALL.test(x))) return fail('Proxy contains control characters');
 
       const key = name.toLowerCase();
       if (seen.has(key)) {
@@ -246,6 +254,9 @@ export function parseBulkRecords(records: { line: number; cells: string[] }[], d
       const tags = normalizeTags(get('tags').split(/[;,|]/));
       const group = get('group') ? expandMacros(get('group'), ctx) : undefined;
       const notes = get('notes') ? expandMacros(get('notes'), ctx) : undefined;
+      if (group && CTRL_ALL.test(group)) return fail('Group contains control characters');
+      if (notes && CTRL_TEXT.test(notes)) return fail('Notes contain control characters');
+      if (tags.some((t) => CTRL_ALL.test(t))) return fail('Tags contain control characters');
       const seed = opts.seed ? opts.seed(index) : randomInt(1, 2 ** 31 - 1);
       result.rows.push({
         line: rec.line, startTabs,
