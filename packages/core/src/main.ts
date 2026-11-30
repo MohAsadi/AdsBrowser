@@ -39,6 +39,17 @@ import { processUsesPath } from './vault/liveProbe.js';
 import { createUiServer } from './ui/index.js';
 
 async function main() {
+  // Tiny dependency-free .env loader: <cwd>/.env, ABX_* keys only, never overrides variables already set, values never logged.
+  try {
+    const { readFileSync } = await import('node:fs');
+    for (const line of readFileSync(resolve('.env'), 'utf8').split(/\r?\n/)) {
+      const m = /^\s*(?:export\s+)?(ABX_[A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+      if (!m || line.trimStart().startsWith('#')) continue;
+      let v = m[2];
+      if (v.length >= 2 && (v[0] === '"' || v[0] === "'") && v.endsWith(v[0])) v = v.slice(1, -1);
+      if (process.env[m[1]] === undefined) process.env[m[1]] = v;
+    }
+  } catch { /* no .env */ }
   const password = process.env.ABX_PASSWORD;
   if (!password) { console.error('Set ABX_PASSWORD (master password for the encrypted store).'); process.exit(2); }
   const dataDir = resolve(process.env.ABX_DATA_DIR ?? './abx-data');

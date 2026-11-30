@@ -55,7 +55,7 @@ describe('buildEmulationCommands (pure)', () => {
   });
   it('adapters: only the stock adapter advertises cdpEmulation', () => {
     expect(new StockChromiumAdapter('x').capabilities.cdpEmulation).toBe(true);
-    expect((new FingerprintChromiumAdapter('x') as any).capabilities?.cdpEmulation).toBeFalsy();
+    expect((new FingerprintChromiumAdapter('x') as any).capabilities?.cdpEmulation).toBe('partial');
     const spec = { profileId: 'p', userDataDir: 'd', fingerprint: fpOf(), proxy: { type: 'http' as const, host: '127.0.0.1', port: 1 } };
     expect(new StockChromiumAdapter('x').buildLaunchArgs(spec)).toContain('--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
     expect(new StockChromiumAdapter('x').buildLaunchArgs({ ...spec, proxy: undefined })).not.toContain('--force-webrtc-ip-handling-policy=disable_non_proxied_udp');

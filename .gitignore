@@ -6,3 +6,4 @@ profiles-data/
 tests/evidence/
 abx-data/
 *.png
+.env

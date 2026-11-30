@@ -58,43 +58,55 @@ export function windowBoundsFor(fp: Pick<FullFingerprint, 'screen' | 'viewport' 
  * override (setNavigatorOverrides is platform-only and deprecated; addScreen/updateScreen are headless-only and do not
  * feed Emulation.setDeviceMetricsOverride's screen), and setDeviceMetricsOverride must stay page-only (see below).
  */
-export function emulationLimitations(fp: Partial<FullFingerprint>): string[] {
+export function emulationLimitations(fp: Partial<FullFingerprint>, scope: EmulationScope = 'full'): string[] {
   const l: string[] = [];
   if (fp.deviceMemory !== undefined) l.push('deviceMemory');
   if (fp.screen) l.push('availScreen', 'crossSiteIframeScreen');
+  // Patched engine (README, fingerprint-chromium): WebGL vendor/renderer spoofing is Linux-only, so on other OS profiles it is NOT applied.
+  if (scope === 'partial' && fp.platform !== 'Linux x86_64' && fp.gpu) l.push('webglMetadata');
   return l;
 }
 
-/** Pure: the ordered list of CDP commands that make a stock browser report `fp`. Respects fp.modes === 'real'. */
-export function buildEmulationCommands(fp: FullFingerprint): EmulationCommand[] {
-  const cmds: EmulationCommand[] = [];
-  const langs = fp.languages ?? [];
-  const acceptLanguage = langs.join(',');
-  const ch = fp.clientHints;
-  const uaParams: Record<string, unknown> = { userAgent: fp.userAgent, platform: fp.platform };
-  if (acceptLanguage && fp.modes?.languages !== 'real') uaParams['acceptLanguage'] = acceptLanguage;
-  if (ch) {
-    uaParams['userAgentMetadata'] = {
-      brands: ch.brands.map((b) => ({ brand: b.brand, version: b.version })),
-      fullVersionList: ch.fullVersionList.map((b) => ({ brand: b.brand, version: b.version })),
-      fullVersion: ch.fullVersion,
-      platform: ch.platform,
-      platformVersion: ch.platformVersion,
-      architecture: ch.architecture,
-      model: ch.model,
-      mobile: ch.mobile,
-      bitness: ch.bitness,
-      wow64: ch.wow64 === true,
-    };
-  }
-  cmds.push({ method: 'Emulation.setUserAgentOverride', params: uaParams, types: ALL_SESSIONS });
-  cmds.push({ method: 'Network.setUserAgentOverride', params: { ...uaParams }, types: ['worker', 'service_worker', 'shared_worker'] });
+/**
+ * 'full' (default, stock engines): every override. 'partial' (patched engines): ONLY what such an engine lacks - geolocation (+permission),
+ * device metrics (screen/viewport/DPR), window bounds, touch off. UA/client hints/platform/timezone/locale/languages/hardwareConcurrency
+ * are NOT touched (the engine applies them; double-spoofing would create inconsistencies).
+ */
+export type EmulationScope = 'full' | 'partial';
 
-  if (fp.modes?.timezone !== 'real' && fp.timezone) {
-    cmds.push({ method: 'Emulation.setTimezoneOverride', params: { timezoneId: fp.timezone }, types: ALL_SESSIONS });
-  }
-  if (fp.modes?.languages !== 'real' && langs[0]) {
-    cmds.push({ method: 'Emulation.setLocaleOverride', params: { locale: langs[0] }, types: FRAMES });
+/** Pure: the ordered list of CDP commands that make a stock browser report `fp`. Respects fp.modes === 'real'. */
+export function buildEmulationCommands(fp: FullFingerprint, scope: EmulationScope = 'full'): EmulationCommand[] {
+  const cmds: EmulationCommand[] = [];
+  const full = scope === 'full';
+  const langs = fp.languages ?? [];
+  if (full) {
+    const acceptLanguage = langs.join(',');
+    const ch = fp.clientHints;
+    const uaParams: Record<string, unknown> = { userAgent: fp.userAgent, platform: fp.platform };
+    if (acceptLanguage && fp.modes?.languages !== 'real') uaParams['acceptLanguage'] = acceptLanguage;
+    if (ch) {
+      uaParams['userAgentMetadata'] = {
+        brands: ch.brands.map((b) => ({ brand: b.brand, version: b.version })),
+        fullVersionList: ch.fullVersionList.map((b) => ({ brand: b.brand, version: b.version })),
+        fullVersion: ch.fullVersion,
+        platform: ch.platform,
+        platformVersion: ch.platformVersion,
+        architecture: ch.architecture,
+        model: ch.model,
+        mobile: ch.mobile,
+        bitness: ch.bitness,
+        wow64: ch.wow64 === true,
+      };
+    }
+    cmds.push({ method: 'Emulation.setUserAgentOverride', params: uaParams, types: ALL_SESSIONS });
+    cmds.push({ method: 'Network.setUserAgentOverride', params: { ...uaParams }, types: ['worker', 'service_worker', 'shared_worker'] });
+
+    if (fp.modes?.timezone !== 'real' && fp.timezone) {
+      cmds.push({ method: 'Emulation.setTimezoneOverride', params: { timezoneId: fp.timezone }, types: ALL_SESSIONS });
+    }
+    if (fp.modes?.languages !== 'real' && langs[0]) {
+      cmds.push({ method: 'Emulation.setLocaleOverride', params: { locale: langs[0] }, types: FRAMES });
+    }
   }
   if (fp.modes?.geolocation !== 'real' && fp.geolocation) {
     cmds.push({ method: 'Browser.grantPermissions', params: { permissions: ['geolocation'] }, types: ['browser'] });
@@ -104,7 +116,7 @@ export function buildEmulationCommands(fp: FullFingerprint): EmulationCommand[] 
       types: FRAMES,
     });
   }
-  if (fp.hardwareConcurrency) {
+  if (full && fp.hardwareConcurrency) {
     cmds.push({ method: 'Emulation.setHardwareConcurrencyOverride', params: { hardwareConcurrency: fp.hardwareConcurrency }, types: ALL_SESSIONS });
   }
   // Page-only: on an out-of-process iframe a metrics override would resize the frame.
@@ -119,7 +131,7 @@ export function buildEmulationCommands(fp: FullFingerprint): EmulationCommand[] 
       types: ['page'],
     });
   }
-  if (!ch?.mobile) cmds.push({ method: 'Emulation.setTouchEmulationEnabled', params: { enabled: false }, types: ['page'] });
+  if (!fp.clientHints?.mobile) cmds.push({ method: 'Emulation.setTouchEmulationEnabled', params: { enabled: false }, types: ['page'] });
   return cmds;
 }
 
@@ -146,6 +158,8 @@ export interface EmulationClient {
 export interface EmulationTargetInfo { targetId?: string; type: string; url?: string; openerId?: string }
 
 export interface EmulationOptions {
+  /** 'full' (default) or 'partial' (patched engines; see EmulationScope). */
+  scope?: EmulationScope;
   /**
    * Called for every target (or the browser) whose emulation could not be applied. The target has already been closed/detached
    * (fail closed) by the time this runs. Use it to mark the profile degraded or stop it.
@@ -202,7 +216,8 @@ const GONE = /session with given id not found|no session with given id|target cl
  * anyway (commands on a session are processed in order, so they still apply first) and their outcome is judged afterwards.
  */
 export async function applyEmulation(client: EmulationClient, fp: FullFingerprint, opts: EmulationOptions = {}): Promise<EmulationHandle> {
-  const cmds = buildEmulationCommands(fp);
+  const scope = opts.scope ?? 'full';
+  const cmds = buildEmulationCommands(fp, scope);
   const winBounds = windowBoundsFor(fp);
   const windowFailures: string[] = [];
   const failures: string[] = [];
@@ -315,7 +330,7 @@ export async function applyEmulation(client: EmulationClient, fp: FullFingerprin
 
   return {
     failures,
-    limitations: emulationLimitations(fp),
+    limitations: emulationLimitations(fp, scope),
     windowFailures,
     get targetsConfigured() { return configured; },
     get failureCount() { return failureCount; },

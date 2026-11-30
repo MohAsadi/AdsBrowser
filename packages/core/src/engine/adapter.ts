@@ -65,11 +65,15 @@ export interface EngineAdapter {
    * `cdpEmulation: true` -> the Launcher applies the CDP emulation layer (engine/cdpEmulation.ts) after start: UA/client hints,
    * timezone, locale, geolocation, screen, hardwareConcurrency on every target. Patched engines leave this false/undefined.
    * NOT detection resistance (no canvas/WebGL/audio/fonts/TLS) - see cdpEmulation.ts.
+   * `cdpEmulation: 'partial'` -> patched engine that already handles UA/client hints/platform/timezone/locale/languages/cores: the Launcher
+   * applies ONLY what the engine lacks (geolocation + permission, device metrics/screen/DPR, window bounds, touch off).
    */
-  readonly capabilities?: { cdpEmulation?: boolean };
+  readonly capabilities?: { cdpEmulation?: boolean | 'partial' };
   /** Absolute path to the engine binary, or null if not installed. */
   locate(): Promise<string | null>;
   version(binary: string): Promise<string>;
+  /** Real Chromium major of the engine build (derived without executing it), when known. Used to generate the fingerprint the engine will really report. */
+  chromeMajor?(binary: string): number | undefined;
   /** Pure function: turn a LaunchSpec into CLI args for this engine. */
   buildLaunchArgs(spec: LaunchSpec): string[];
 }

@@ -76,6 +76,8 @@ export interface RunningInfo {
   geo?: GeoReport;
   /** Profile fields the CDP emulation layer could NOT apply on this engine (e.g. deviceMemory, availScreen). Absent without emulation. */
   emulationLimitations?: string[];
+  /** Real Chromium major of a patched engine the expected fingerprint was generated for (absent for stock/legacy or when not derivable). */
+  engineMajor?: number;
 }
 
 export class LauncherError extends Error {
@@ -249,7 +251,13 @@ export class Launcher {
     // Fingerprint: expand the stored {seed, os} into a full coherent fingerprint, apply explicit
     // overrides, validate, and (if an IP lookup is configured) match tz/lang/geo/WebRTC to the exit IP.
     const stored = profile.fingerprint as unknown as Record<string, unknown>;
-    let fp = { ...generateFingerprint({ seed: profile.fingerprint.seed, os: profile.fingerprint.os, ...(profile.fingerprint.preset ? { preset: profile.fingerprint.preset } : {}) }) } as FullFingerprint;
+    // Patched engines report their REAL Chromium major in the UA/client hints: generate the expected fingerprint for that major so what we
+    // validate/record/report matches the engine. Stock (full CDP emulation) and engines with an unknown version keep the default major.
+    let engineMajor: number | undefined;
+    if (this.opts.adapter.capabilities?.cdpEmulation !== true) {
+      try { const m = this.opts.adapter.chromeMajor?.(binary); if (typeof m === 'number' && Number.isInteger(m) && m > 0) engineMajor = m; } catch { /* unknown version */ }
+    }
+    let fp = { ...generateFingerprint({ seed: profile.fingerprint.seed, os: profile.fingerprint.os, ...(profile.fingerprint.preset ? { preset: profile.fingerprint.preset } : {}), ...(engineMajor !== undefined ? { chromeMajor: engineMajor } : {}) }) } as FullFingerprint;
     for (const [k, v] of Object.entries(stored)) if (v !== undefined) (fp as unknown as Record<string, unknown>)[k] = v;
     const problems = validateFingerprint(fp);
     if (problems.length) throw new LauncherError('start_failed', 'Incoherent fingerprint: ' + problems.join('; '));
@@ -305,7 +313,8 @@ export class Launcher {
 
     // CDP extension loading: start on about:blank, load, then open the start pages so content scripts apply.
     const cdpExt = !!extensionDirs?.length && this.opts.adapter.extensionLoading === 'cdp';
-    const emulate = this.opts.adapter.capabilities?.cdpEmulation === true && this.opts.emulation !== false;
+    const emulationCap = this.opts.adapter.capabilities?.cdpEmulation;
+    const emulate = !!emulationCap && this.opts.emulation !== false;
     // Start pages are opened over CDP AFTER emulation/extensions are in place so no page script runs un-emulated.
     const deferStart = cdpExt || emulate;
     const adapterArgs = this.opts.adapter.buildLaunchArgs({
@@ -368,6 +377,7 @@ export class Launcher {
         this.checkCancelled(entry);
         if (emulate) {
           const h = await applyEmulation(c, fp, {
+            scope: emulationCap === 'partial' ? 'partial' : 'full',
             onFailure: (err, t) => { entry.degraded = true; this.opts.audit?.record('emulation.degraded', { profileId, error: err.message, target: t.type }); },
           });
           entry.emu = h;
@@ -397,6 +407,7 @@ export class Launcher {
       profileId, pid: child.pid!, port, wsEndpoint: ws, startedAt: Date.now(),
       ...(warnings.length ? { warnings } : {}), ...(geo ? { geo } : {}),
       ...(entry.emu ? { emulationLimitations: [...entry.emu.limitations] } : {}),
+      ...(engineMajor !== undefined ? { engineMajor } : {}),
     };
     // Legacy profiles (no pin) are pinned on their first successful launch.
     if (engine && !profile.engine) this.opts.store.pinEngineIfUnset(profileId, engine, 'lazy');

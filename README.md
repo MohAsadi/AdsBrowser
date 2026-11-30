@@ -67,6 +67,16 @@ An independent read-only review found 3 high / 6 medium / 16 low issues; all wer
 - **Network kill-switch:** WebRTC `disable_non_proxied_udp` is always forced with a proxy; no direct fallback; a monitor stops the profile after repeated upstream failures (`ABX_KILLSWITCH_INTERVAL_MS`, `ABX_KILLSWITCH_THRESHOLD`).
 - **Stock-engine emulation gaps** (listed in `emulationLimitations` on start): `deviceMemory`, `screen.avail*`, screen size inside cross-site iframes.
 
+## Patched engine: adryfish/fingerprint-chromium (recommended) and how to install it
+Chosen because its CLI is the mechanism our adapter already uses (flag-driven: `--fingerprint`, `--fingerprint-platform`, `--timezone`, `--lang/--accept-lang`, `--fingerprint-hardware-concurrency`, `--fingerprint-brand`, `--fingerprint-platform-version`, `--disable-non-proxied-udp`), BSD-3, Windows x64 ZIP with GitHub-published SHA-256. Not chosen: CloakBrowser (binary needs a license key), BotBrowser (needs encrypted profile files whose key is not public), rebrowser-patches/patchright (patch the Playwright/Puppeteer *drivers*, not a browser: complementary for the client-side Runtime.enable leak). The engine is unaudited third-party software: **you** run the setup script and own that decision.
+```powershell
+node scripts/setup-engine.mjs --dry-run        # reads release metadata only; shows tag, size, sha256, pin check
+node scripts/setup-engine.mjs                   # downloads the pinned ZIP, verifies size+SHA-256, safe-extracts, launch-checks on 127.0.0.1, writes .env
+node scripts/setup-engine.mjs --verify-only --path C:pathchrome.exe   # check an existing binary
+npm run acceptance                              # now runs the engine-dependent criteria too
+```
+The pinned release (150.0.7871.186) is embedded with its size and digest; a mismatch with GitHub's metadata aborts. Other releases need `--accept-unpinned` plus confirmation. The engine's UA is its real Chromium major (150); the launcher reads that from the install folder (no execution) and generates the fingerprint at that major. With this engine `cdpEmulation: 'partial'` applies only geolocation, screen/DPR and window bounds; everything the engine spoofs itself is not double-spoofed. **Unverified until a live run with the real engine:** `--fingerprint-brand=Chrome` effect on client hints, `--fingerprint-platform-version` format, whether the ZIP ships a version-named folder, full-build-number agreement, CDP/engine coexistence, `--disable-non-proxied-udp` acceptance. Known engine limits per its README: WebGL metadata spoofing is Linux-only, headless only fixes the UA token.
+
 ## What is NOT here (and why)
 - **A real engine.** Detection resistance comes from the engine (patched Chromium), not this shell. Candidates are in `SPEC.md`. Download and vet a binary yourself; the adapter's flag names are provisional until tested against it.
 - Cloud sync, teams/roles, billing, cloud phones, mobile apps, certifications (out of scope for a personal tool).
