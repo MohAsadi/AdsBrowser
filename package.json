@@ -8,6 +8,7 @@
     "test": "npm -w @abx/core run test",
     "build": "npm -w @abx/core run build",
     "acceptance": "node tests/run.mjs",
-    "acceptance:local": "node tests/run.mjs --local"
+    "acceptance:local": "node tests/run.mjs --local",
+    "start": "node scripts/start.mjs"
   }
 }
