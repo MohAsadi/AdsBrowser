@@ -74,6 +74,11 @@ export interface RunningInfo {
   warnings?: LaunchWarning[];
   /** Exit geo the profile was matched to (proxied profiles with a lookup). */
   geo?: GeoReport;
+  /**
+   * Window behaviour this browser was started with: 'natural' (headful default: a normal resizable window on the real monitor; screen size,
+   * work area and DPR are the monitor's, listed in emulationLimitations) or 'emulated' (screen/viewport/DPR/window pinned to the preset; always for headless).
+   */
+  windowMode: 'natural' | 'emulated';
   /** Profile fields the CDP emulation layer could NOT apply on this engine (e.g. deviceMemory, availScreen). Absent without emulation. */
   emulationLimitations?: string[];
   /** Real Chromium major of a patched engine the expected fingerprint was generated for (absent for stock/legacy or when not derivable). */
@@ -315,6 +320,8 @@ export class Launcher {
     const cdpExt = !!extensionDirs?.length && this.opts.adapter.extensionLoading === 'cdp';
     const emulationCap = this.opts.adapter.capabilities?.cdpEmulation;
     const emulate = !!emulationCap && this.opts.emulation !== false;
+    // Headful + 'natural' (the default): a normal, freely resizable window. Headless is always emulated.
+    const natural = !o.headless && (profile.windowMode ?? 'natural') === 'natural';
     // Start pages are opened over CDP AFTER emulation/extensions are in place so no page script runs un-emulated.
     const deferStart = cdpExt || emulate;
     const adapterArgs = this.opts.adapter.buildLaunchArgs({
@@ -323,6 +330,7 @@ export class Launcher {
         fingerprint: fp,
         proxy,
         headless: o.headless,
+        windowMode: natural ? 'natural' : 'emulated',
         remoteDebuggingPort: port,
         startUrls: deferStart ? undefined : profile.startPages,
         extensionDirs,
@@ -377,7 +385,8 @@ export class Launcher {
         this.checkCancelled(entry);
         if (emulate) {
           const h = await applyEmulation(c, fp, {
-            scope: emulationCap === 'partial' ? 'partial' : 'full',
+            scope: emulationCap === 'partial' ? (natural ? 'geo' : 'partial') : 'full',
+            natural,
             onFailure: (err, t) => { entry.degraded = true; this.opts.audit?.record('emulation.degraded', { profileId, error: err.message, target: t.type }); },
           });
           entry.emu = h;
@@ -402,9 +411,9 @@ export class Launcher {
         throw new LauncherError('start_failed', what + (e as Error).message);
       }
     }
-    this.opts.audit?.record('launch.start', { profileId, pid: child.pid, port, headless: !!o.headless, extensions: extensionDirs?.length ?? 0 });
+    this.opts.audit?.record('launch.start', { profileId, pid: child.pid, port, headless: !!o.headless, windowMode: natural ? 'natural' : 'emulated', extensions: extensionDirs?.length ?? 0 });
     entry.info = {
-      profileId, pid: child.pid!, port, wsEndpoint: ws, startedAt: Date.now(),
+      profileId, pid: child.pid!, port, wsEndpoint: ws, startedAt: Date.now(), windowMode: natural ? 'natural' : 'emulated',
       ...(warnings.length ? { warnings } : {}), ...(geo ? { geo } : {}),
       ...(entry.emu ? { emulationLimitations: [...entry.emu.limitations] } : {}),
       ...(engineMajor !== undefined ? { engineMajor } : {}),

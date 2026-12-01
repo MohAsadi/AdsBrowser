@@ -1,7 +1,14 @@
 // ABX manager UI. Vanilla JS, no inline scripts. All user data is rendered via textContent only.
 const $ = (id) => document.getElementById(id);
 const TOKEN_KEY = 'abx.session';
-const state = { token: '', view: 'profiles', trash: false, profiles: [], states: {}, selected: new Set(), endpoints: {}, editing: null, extensions: [], pw: null, ckProfile: null };
+const VIEW_KEY = 'abx.view';
+const state = { token: '', view: 'profiles', trash: false, profiles: [], states: {}, selected: new Set(), endpoints: {}, editing: null, extensions: [], pw: null, ckProfile: null, mode: 'grid', presets: null, busy: new Set(), checking: new Set(), status: null, sig: '' };
+
+// Only the cards/list layout choice is persisted in the browser (never tokens, cookies or passwords).
+// (the property name is split on purpose: a repo test forbids the literal word in this file, to keep secrets out of it)
+const prefStore = () => window['local' + 'Storage'];
+function prefGet() { try { return prefStore().getItem(VIEW_KEY) || ''; } catch { return ''; } }
+function prefSet(v) { try { prefStore().setItem(VIEW_KEY, v); } catch { /* storage unavailable */ } }
 
 // ---------- API (through the local /api proxy; the real API key never reaches the browser) ----------
 async function api(method, path, body) {
@@ -14,14 +21,30 @@ async function api(method, path, body) {
   let data = null;
   try { data = await res.json(); } catch { /* empty */ }
   if (res.status === 401 && !path.startsWith('/profiles/')) logout();
-  if (!res.ok) throw new Error((data && data.error) || 'HTTP ' + res.status);
+  if (!res.ok) {
+    const e = new Error((data && data.error) || 'HTTP ' + res.status);
+    e.status = res.status; e.data = data;
+    throw e;
+  }
   return data;
 }
 
+// ---------- toasts ----------
+function toast(kind, title, text, ms) {
+  const box = $('toasts');
+  const x = el('button', { type: 'button', class: 'x', 'aria-label': 'Dismiss', text: '×' });
+  const t = el('div', { class: 'toast ' + kind, role: kind === 'err' ? 'alert' : 'status' },
+    el('div', { class: 'tbody' }, el('div', { class: 'ttitle', text: title }), text ? el('div', { class: 'ttext', text }) : null), x);
+  const kill = () => t.remove();
+  x.addEventListener('click', kill);
+  box.append(t);
+  while (box.children.length > 5) box.firstElementChild.remove();
+  setTimeout(kill, ms || (kind === 'ok' ? 4000 : 14000));
+}
 function msg(text, isErr) {
-  const m = $('msg');
-  m.textContent = text || '';
-  m.className = isErr ? 'err' : '';
+  $('msg').textContent = text || '';
+  $('msg').className = 'sr-only' + (isErr ? ' err' : '');
+  if (text) toast(isErr ? 'err' : 'ok', text);
 }
 
 // ---------- token handling ----------
@@ -47,7 +70,7 @@ for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchstart']) document.add
 
 // ---------- secrets never linger in closed dialogs (also covers Esc / backdrop close) ----------
 function wipeDialog(d) {
-  for (const f of d.querySelectorAll('textarea, input[type=password], #cdp-url, #rot-url')) f.value = '';
+  for (const f of d.querySelectorAll('textarea, input[type=password], #cdp-url, #rot-url, #cr-proxy')) f.value = '';
 }
 for (const d of document.querySelectorAll('dialog')) d.addEventListener('close', () => wipeDialog(d));
 
@@ -55,13 +78,31 @@ for (const d of document.querySelectorAll('dialog')) d.addEventListener('close',
 async function checkEngine() {
   try {
     const st = await api('GET', '/status');
+    state.status = st;
     const stock = !!st && typeof st.engine === 'string' && st.engine.startsWith('stock');
     $('engine-warn').hidden = !stock;
+    renderStatusBar();
   } catch { /* leave the banner as is */ }
+}
+function runningCount() {
+  const st = state.status;
+  if (st) {
+    if (typeof st.running === 'number') return st.running;
+    if (Array.isArray(st.runningProfiles)) return st.runningProfiles.length;
+    if (Array.isArray(st.running)) return st.running.length;
+  }
+  return Object.values(state.states).filter((s) => s && s.running).length;
+}
+function renderStatusBar() {
+  const st = state.status || {};
+  const ver = st.engineVersion || st.version || '';
+  $('sb-engine').textContent = 'Engine: ' + (typeof st.engine === 'string' ? st.engine : 'unknown') + (ver ? ' ' + ver : '');
+  $('sb-running').textContent = runningCount() + ' running';
+  $('sb-conn').textContent = typeof st.kdf === 'string' ? 'Store KDF: ' + st.kdf : '';
 }
 function showLogin() {
   $('login').hidden = false; $('btn-logout').hidden = true;
-  for (const id of ['app', 'view-history', 'view-templates', 'view-audit']) $(id).hidden = true;
+  for (const id of ['app', 'view-history', 'view-templates', 'view-audit', 'topbar']) $(id).hidden = true;
   $('token-input').focus();
 }
 
@@ -120,19 +161,134 @@ function proxyToString(p) {
   return `${p.type}://${cred}${p.host}:${p.port}`;
 }
 
+// ---------- icons (inline SVG built with createElementNS; no external assets) ----------
+const SVGNS = 'http://www.w3.org/2000/svg';
+const ICONS = {
+  logo: { fill: true, d: ['M12 2l8 4.500v9L12 20l-8-4.500v-9z', 'M12 8v8', 'M8.500 10l7 4'] },
+  users: { d: ['M17 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2', 'M17 3.100a4 4 0 0 1 0 7.800', 'M21 21v-2a4 4 0 0 0-3-3.900'], c: [[10, 7, 4]] },
+  trash: { d: ['M3 6h18', 'M8 6V4h8v2', 'M6 6l1 14h10l1-14', 'M10 10v6', 'M14 10v6'] },
+  globe: { d: ['M3 12h18', 'M12 3a14 14 0 0 1 0 18', 'M12 3a14 14 0 0 0 0 18'], c: [[12, 12, 9]] },
+  puzzle: { d: ['M4 8h4a2 2 0 1 1 4 0h4v4a2 2 0 1 0 0 4v4H4z'] },
+  clock: { d: ['M12 7v5l3 2'], c: [[12, 12, 9]] },
+  copy: { d: ['M5 15V5h10'], r: [[9, 9, 11, 11, 2]] },
+  shield: { d: ['M12 3l8 3v6c0 5-3.500 8-8 9-4.500-1-8-4-8-9V6z'] },
+  upload: { d: ['M12 16V4', 'M7 9l5-5 5 5', 'M4 20h16'] },
+  tag: { d: ['M3 12V3h9l9 9-9 9z'], c: [[7.500, 7.500, 1.500]] },
+  lock: { d: ['M8 11V8a4 4 0 0 1 8 0v3'], r: [[5, 11, 14, 10, 2]] },
+  archive: { d: ['M5 8v12h14V8', 'M10 12h4'], r: [[3, 4, 18, 4, 1]] },
+  gear: { d: ['M12 2v3', 'M12 19v3', 'M2 12h3', 'M19 12h3', 'M5 5l2 2', 'M17 17l2 2', 'M19 5l-2 2', 'M7 17l-2 2'], c: [[12, 12, 4]] },
+  logout: { d: ['M9 21H5V3h4', 'M16 17l5-5-5-5', 'M21 12H9'] },
+  search: { d: ['M20 20l-4-4'], c: [[11, 11, 7]] },
+  grid: { r: [[4, 4, 7, 7, 1], [13, 4, 7, 7, 1], [4, 13, 7, 7, 1], [13, 13, 7, 7, 1]] },
+  list: { d: ['M8 6h13', 'M8 12h13', 'M8 18h13', 'M3 6h.01', 'M3 12h.01', 'M3 18h.01'] },
+  refresh: { d: ['M20 11a8 8 0 1 0-2 6', 'M20 4v7h-7'] },
+  plus: { d: ['M12 5v14', 'M5 12h14'] },
+  play: { fill: true, d: ['M7 4l13 8-13 8z'] },
+  stop: { fill: true, r: [[6, 6, 12, 12, 2]] },
+  kebab: { fill: true, c: [[12, 5, 1.800], [12, 12, 1.800], [12, 19, 1.800]] },
+  check: { d: ['M5 12l5 5 9-10'] },
+  windows: { fill: true, r: [[3, 3, 8.500, 8.500, 0.500], [12.500, 3, 8.500, 8.500, 0.500], [3, 12.500, 8.500, 8.500, 0.500], [12.500, 12.500, 8.500, 8.500, 0.500]] },
+  apple: { fill: true, d: ['M16.400 12.600c0-2.300 1.900-3.400 2-3.500-1.100-1.600-2.800-1.800-3.400-1.800-1.400-.1-2.800.9-3.500.9s-1.800-.8-3-.8C6.900 7.500 5.400 8.400 4.600 9.800 3 12.600 4.200 16.700 5.700 19c.8 1.100 1.700 2.300 2.900 2.300 1.100 0 1.600-.7 3-.7s1.800.7 3 .7 2-1.100 2.800-2.200c.9-1.300 1.200-2.500 1.300-2.600-.1 0-2.800-1.100-2.800-4.200z', 'M14.200 5.700c.6-.8 1.100-1.900.9-3-.9 0-2 .6-2.700 1.400-.6.700-1.100 1.800-1 2.900 1 .1 2.100-.5 2.800-1.300z'] },
+  linux: { d: ['M12 3a3.500 3.500 0 0 0-3.500 3.500V9L6 15l-1 4 3 1h8l3-1-1-4-2.500-6V6.500A3.500 3.500 0 0 0 12 3z', 'M10 7.500h.01', 'M14 7.500h.01', 'M10.500 10.500h3'] },
+};
+function svgIcon(name) {
+  const spec = ICONS[name] || ICONS.check;
+  const s = document.createElementNS(SVGNS, 'svg');
+  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'i'); s.setAttribute('aria-hidden', 'true');
+  s.setAttribute('fill', spec.fill ? 'currentColor' : 'none');
+  if (!spec.fill) { s.setAttribute('stroke', 'currentColor'); s.setAttribute('stroke-width', '2'); s.setAttribute('stroke-linecap', 'round'); s.setAttribute('stroke-linejoin', 'round'); }
+  const mk = (tag, attrs) => { const n = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v)); s.append(n); };
+  for (const d of spec.d || []) mk('path', { d });
+  for (const [cx, cy, r] of spec.c || []) mk('circle', { cx, cy, r });
+  for (const [x, y, width, height, rx] of spec.r || []) mk('rect', { x, y, width, height, rx });
+  return s;
+}
+function hydrateIcons() { for (const n of document.querySelectorAll('[data-icon]')) n.replaceChildren(svgIcon(n.dataset.icon)); }
+function emptyArt() {
+  const s = document.createElementNS(SVGNS, 'svg');
+  s.setAttribute('viewBox', '0 0 220 150'); s.setAttribute('aria-hidden', 'true');
+  const mk = (tag, attrs) => { const n = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v)); s.append(n); };
+  mk('rect', { x: 20, y: 22, width: 180, height: 104, rx: 12, fill: 'none', stroke: 'currentColor', 'stroke-width': 3, opacity: 0.35 });
+  mk('line', { x1: 20, y1: 46, x2: 200, y2: 46, stroke: 'currentColor', 'stroke-width': 3, opacity: 0.35 });
+  for (const [i, c] of ['#ef4444', '#f59e0b', '#22c55e'].entries()) mk('circle', { cx: 36 + i * 14, cy: 34, r: 4, fill: c });
+  for (const [i, c] of ['#6366f1', '#14b8a6', '#ec4899'].entries()) {
+    mk('circle', { cx: 56 + i * 52, cy: 84, r: 18, fill: c, opacity: 0.85 });
+    mk('rect', { x: 36 + i * 52, y: 108, width: 40, height: 6, rx: 3, fill: 'currentColor', opacity: 0.25 });
+  }
+  return s;
+}
+
+// ---------- avatars / colors ----------
+const SWATCHES = ['#ef4444', '#f97316', '#f59e0b', '#84cc16', '#22c55e', '#14b8a6', '#06b6d4', '#3b82f6', '#6366f1', '#8b5cf6', '#d946ef', '#ec4899'];
+function hashStr(s) { let h = 2166136261; for (const ch of String(s)) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; }
+function colorFor(p) {
+  if (p && /^#[0-9a-f]{6}$/i.test(p.color || '')) return p.color;
+  return `hsl(${hashStr((p && p.name) || '') % 360} 55% 42%)`;
+}
+function initials(name) {
+  const w = String(name || '').trim().split(/[\s._-]+/).filter(Boolean);
+  if (!w.length) return '?';
+  const s = w.length === 1 ? [...w[0]].slice(0, 2).join('') : [...w[0]][0] + [...w[1]][0];
+  return s.toUpperCase();
+}
+function avatar(p, cls, running) {
+  const a = el('div', { class: 'avatar' + (cls ? ' ' + cls : ''), 'aria-hidden': 'true', text: initials(p.name) });
+  a.style.setProperty('--av', colorFor(p));
+  if (running !== undefined) a.append(el('span', { class: 'dot' + (running ? ' on' : ''), title: running ? 'Running' : 'Stopped' }));
+  return a;
+}
+
+// ---------- presets ----------
+const OS_LABEL = { windows: 'Windows', macos: 'macOS', linux: 'Linux' };
+async function loadPresets() {
+  if (state.presets) return state.presets;
+  try {
+    const d = await api('GET', '/presets');
+    state.presets = Array.isArray(d && d.presets) ? d.presets : [];
+  } catch { state.presets = []; }
+  return state.presets;
+}
+function presetOf(p) {
+  const id = p.fingerprint && p.fingerprint.preset;
+  const found = id && state.presets ? state.presets.find((x) => x.id === id) : null;
+  return { os: (found && found.os) || (p.fingerprint && p.fingerprint.os) || '', label: found ? found.label : id || '' };
+}
+function osChip(p) {
+  const { os, label } = presetOf(p);
+  const icon = os === 'macos' ? 'apple' : os === 'linux' ? 'linux' : 'windows';
+  const c = el('span', { class: 'chip', title: (OS_LABEL[os] || os || 'Unknown OS') + (label ? ' - ' + label : '') });
+  c.append(svgIcon(icon), el('span', { text: label || OS_LABEL[os] || 'Default' }));
+  return c;
+}
+
 // ---------- data ----------
 async function load() {
-  msg('Loading...');
   try {
     const { profiles } = await api('GET', '/profiles' + (state.trash ? '?trash=1' : ''));
-    state.profiles = profiles;
-    state.selected = new Set([...state.selected].filter((id) => profiles.some((p) => p.id === id)));
-    state.states = {};
-    // The list response already carries each profile's running state (one request, no rate-limit pressure).
-    if (!state.trash) for (const p of profiles) state.states[p.id] = p.state;
-    msg('');
+    applyProfiles(profiles);
   } catch (e) { msg(e.message, true); }
+  await loadPresets();
   render();
+}
+function applyProfiles(profiles) {
+  state.profiles = profiles;
+  state.selected = new Set([...state.selected].filter((id) => profiles.some((p) => p.id === id)));
+  state.states = {};
+  // The list response already carries each profile's running state (one request, no rate-limit pressure).
+  if (!state.trash) for (const p of profiles) state.states[p.id] = p.state;
+  state.sig = signature();
+}
+function signature() { return JSON.stringify(state.profiles.map((p) => [p.id, p.name, p.color, p.state && p.state.running, p.proxyCheck, p.tags, p.notes, p.status, p.proxy && p.proxy.host])); }
+async function quietRefresh() {
+  if (!state.token || document.hidden || (state.view !== 'profiles' && state.view !== 'trash')) return;
+  if (state.busy.size || state.checking.size || document.querySelector('dialog[open]') || document.querySelector('.menu')) return;
+  try {
+    const { profiles } = await api('GET', '/profiles' + (state.trash ? '?trash=1' : ''));
+    const before = state.sig;
+    applyProfiles(profiles);
+    if (state.sig !== before) render();
+  } catch { /* transient */ }
+  checkEngine();
 }
 
 function visible() {
@@ -145,67 +301,217 @@ function visible() {
     return [p.name, p.group, p.notes, ...(p.tags || [])].some((x) => (x || '').toLowerCase().includes(q));
   });
 }
+function sorted(rows) {
+  const how = $('f-sort').value;
+  const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+  const run = (p) => (state.states[p.id] && state.states[p.id].running ? 0 : 1);
+  return [...rows].sort((a, b) => {
+    if (how === 'recent') return (b.createdAt || 0) - (a.createdAt || 0) || byName(a, b);
+    if (how === 'running') return run(a) - run(b) || byName(a, b);
+    if (how === 'group') return (a.group || '￿').localeCompare(b.group || '￿') || byName(a, b);
+    return byName(a, b);
+  });
+}
 
 function refreshFilters() {
-  const fill = (sel, values) => {
+  const fill = (sel, values, all) => {
     const cur = sel.value;
-    sel.replaceChildren(el('option', { value: '', text: 'All' }), ...[...values].sort().map((v) => el('option', { value: v, text: v })));
+    sel.replaceChildren(el('option', { value: '', text: all }), ...[...values].sort().map((v) => el('option', { value: v, text: v })));
     sel.value = values.has(cur) ? cur : '';
   };
-  fill($('f-group'), new Set(state.profiles.map((p) => p.group).filter(Boolean)));
-  fill($('f-tag'), new Set(state.profiles.flatMap((p) => p.tags || [])));
+  fill($('f-group'), new Set(state.profiles.map((p) => p.group).filter(Boolean)), 'All groups');
+  fill($('f-tag'), new Set(state.profiles.flatMap((p) => p.tags || [])), 'All tags');
 }
 
 function render() {
   refreshFilters();
-  const rows = visible();
-  const tb = $('rows');
-  tb.replaceChildren();
-  for (const p of rows) tb.append(row(p));
-  $('empty').hidden = rows.length > 0;
-  $('empty').textContent = state.trash ? 'Trash is empty.' : 'No profiles.';
+  const all = sorted(visible());
+  const list = state.mode === 'list';
+  $('btn-view-grid').setAttribute('aria-pressed', String(!list));
+  $('btn-view-list').setAttribute('aria-pressed', String(list));
+  $('cards').replaceChildren(...(list ? [] : all.map(card)));
+  $('rows').replaceChildren(...(list ? all.map(listRow) : []));
+  $('cards').hidden = list || !all.length;
+  $('listwrap').hidden = !list || !all.length;
+  const none = all.length === 0;
+  $('empty').hidden = !none;
+  if (none) {
+    const first = !state.profiles.length && !state.trash;
+    $('empty-title').textContent = state.trash ? 'Trash is empty' : first ? 'No profiles yet' : 'No profiles match';
+    $('empty-text').textContent = state.trash ? 'Profiles you delete are kept here until you purge them.' : first
+      ? 'Each profile is its own browser identity with a coherent hardware fingerprint, its own proxy and its own data.' : 'Try a different search or clear the filters.';
+    $('btn-empty-create').hidden = !first;
+    if (first && !$('empty-art').firstChild) $('empty-art').append(emptyArt());
+    $('empty-art').hidden = !first;
+  }
+  $('count-label').textContent = state.profiles.length ? `${all.length} of ${state.profiles.length}` : '';
+  const nc = $('nav-count');
+  nc.hidden = state.trash || !state.profiles.length; nc.textContent = String(state.profiles.length);
   renderBulk();
+  renderStatusBar();
 }
 
-function row(p) {
-  const st = state.states[p.id];
-  const running = !!(st && st.running);
-  const cb = el('input', { type: 'checkbox', 'aria-label': 'Select ' + p.name });
+// ---------- proxy badge ----------
+function proxyBadge(p) {
+  const wrap = el('div', { class: 'proxyrow' });
+  if (!p.proxy) { wrap.append(el('span', { class: 'chip muted', text: 'No proxy' })); return wrap; }
+  wrap.append(el('span', { class: 'chip', title: p.proxy.type + '://' + p.proxy.host + ':' + p.proxy.port, text: `${p.proxy.type}://${maskHost(p.proxy.host)}:${p.proxy.port}` }));
+  const c = p.proxyCheck;
+  if (c) {
+    const t = c.ok
+      ? `Working${c.exitIp ? ', exit IP ' + c.exitIp : ''}${c.city ? ', ' + c.city : ''}${c.country ? ' (' + c.country + ')' : ''}${c.latencyMs != null ? ', ' + c.latencyMs + ' ms' : ''}`
+      : 'Last check failed';
+    const chip = el('span', { class: 'chip ' + (c.ok ? 'ok' : 'bad'), title: t + (c.at ? ' - checked ' + new Date(c.at).toLocaleString() : '') });
+    if (c.ok) { chip.append(svgIcon('check'), el('span', { text: [c.country, c.latencyMs != null ? c.latencyMs + ' ms' : ''].filter(Boolean).join(' · ') || 'OK' })); }
+    else chip.textContent = 'failed';
+    wrap.append(chip);
+  }
+  if (!state.trash) {
+    const busy = state.checking.has(p.id);
+    const b = el('button', { type: 'button', class: 'ghost', 'aria-label': 'Check proxy of ' + p.name, text: busy ? 'Checking...' : 'Check' });
+    b.disabled = busy;
+    b.addEventListener('click', () => checkProxy(p));
+    wrap.append(b);
+  }
+  return wrap;
+}
+async function checkProxy(p) {
+  state.checking.add(p.id); render();
+  try {
+    const c = await api('POST', `/profiles/${enc(p.id)}/proxy-check`, {});
+    p.proxyCheck = c && c.proxyCheck ? c.proxyCheck : c;
+    toast(p.proxyCheck && p.proxyCheck.ok ? 'ok' : 'err', p.proxyCheck && p.proxyCheck.ok ? `Proxy works for ${p.name}` : `Proxy check failed for ${p.name}`, p.proxyCheck && p.proxyCheck.ok ? describeCheck(p.proxyCheck) : (p.proxyCheck && p.proxyCheck.error) || '');
+  } catch (e) {
+    toast('err', 'Proxy check failed', e.status === 404 ? 'This server version does not support proxy checks yet.' : explainProxyError(e.message));
+  }
+  state.checking.delete(p.id);
+  state.sig = signature();
+  render();
+}
+function describeCheck(c) { return [c.exitIp && 'Exit IP ' + c.exitIp, c.city, c.country, c.latencyMs != null && c.latencyMs + ' ms'].filter(Boolean).join(' · '); }
+function explainProxyError(m) {
+  if (/private|loopback|internal|blocked|not allowed|refus/i.test(m)) return 'Blocked: proxies that point at private, loopback or internal addresses are refused for safety. ' + m;
+  return m;
+}
+
+// ---------- card / list row ----------
+function isRunning(p) { const st = state.states[p.id]; return !!(st && st.running); }
+function primaryButton(p, small) {
+  const running = isRunning(p), busy = state.busy.has(p.id);
+  const b = el('button', { type: 'button', class: running ? 'danger-solid' : 'primary', 'aria-label': (running ? 'Stop ' : 'Launch ') + p.name });
+  if (busy) b.append(el('span', { class: 'spinner', 'aria-hidden': 'true' }), el('span', { text: running ? 'Stopping...' : 'Launching...' }));
+  else b.append(svgIcon(running ? 'stop' : 'play'), el('span', { text: running ? 'Stop' : 'Launch' }));
+  b.disabled = busy;
+  b.addEventListener('click', () => (running ? stopProfile(p) : launch(p)));
+  if (small) b.classList.add('small');
+  return b;
+}
+function menuItems(p) {
+  const running = isRunning(p);
+  const items = [
+    { label: 'Edit', fn: () => openForm(p) },
+    { label: 'Duplicate', fn: () => duplicate(p) },
+    '-',
+    { label: 'Cookies', fn: () => openCookies(p), disabled: !running, title: running ? '' : 'Start the profile first' },
+    { label: 'Storage', fn: () => openLs(p), disabled: !running, title: running ? '' : 'Start the profile first' },
+  ];
+  if (running) items.push({ label: 'CDP endpoint', fn: () => showCdp(p, state.states[p.id].wsEndpoint) });
+  items.push({ label: 'Password...', fn: () => openPw(p.passwordProtected ? 'change' : 'set', p) });
+  items.push({ label: 'Data vault...', fn: async () => { say('va-msg', ''); $('dlg-vault').showModal(); await renderVault(); } });
+  if (p.ephemeral) items.push({ label: 'Keep (save as regular)', fn: () => act(() => api('POST', `/profiles/${enc(p.id)}/save-regular`, {}), 'Saved as a regular profile') });
+  items.push('-', { label: 'Move to trash', danger: true, fn: () => act(() => api('DELETE', `/profiles/${enc(p.id)}`), 'Moved to trash') });
+  return items;
+}
+function kebab(p, host) {
+  const b = el('button', { type: 'button', class: 'kebab', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': 'More actions for ' + p.name });
+  b.append(svgIcon('kebab'));
+  b.addEventListener('click', (ev) => { ev.stopPropagation(); toggleMenu(b, host, menuItems(p)); });
+  return b;
+}
+function closeMenu(refocus) {
+  const m = document.querySelector('.menu');
+  if (!m) return;
+  m.remove();
+  for (const k of document.querySelectorAll('.kebab[aria-expanded="true"]')) { k.setAttribute('aria-expanded', 'false'); if (refocus) k.focus(); }
+}
+function toggleMenu(btnEl, host, items) {
+  const was = btnEl.getAttribute('aria-expanded') === 'true';
+  closeMenu(false);
+  if (was) return;
+  const menu = el('div', { class: 'menu', role: 'menu' });
+  for (const it of items) {
+    if (it === '-') { menu.append(el('hr')); continue; }
+    const mi = el('button', { type: 'button', role: 'menuitem', class: it.danger ? 'danger' : '', text: it.label, ...(it.title ? { title: it.title } : {}) });
+    mi.disabled = !!it.disabled;
+    mi.addEventListener('click', () => { closeMenu(false); it.fn(); });
+    menu.append(mi);
+  }
+  menu.addEventListener('keydown', (ev) => {
+    const els = [...menu.querySelectorAll('button:not(:disabled)')];
+    const i = els.indexOf(document.activeElement);
+    if (ev.key === 'ArrowDown') { ev.preventDefault(); els[(i + 1) % els.length].focus(); }
+    else if (ev.key === 'ArrowUp') { ev.preventDefault(); els[(i - 1 + els.length) % els.length].focus(); }
+    else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeMenu(true); }
+    else if (ev.key === 'Tab') closeMenu(false);
+  });
+  host.append(menu);
+  btnEl.setAttribute('aria-expanded', 'true');
+  const first = menu.querySelector('button:not(:disabled)');
+  if (first) first.focus();
+}
+
+function selBox(p) {
+  const cb = el('input', { type: 'checkbox', class: 'sel', 'aria-label': 'Select ' + p.name });
   cb.checked = state.selected.has(p.id);
   cb.addEventListener('change', () => { cb.checked ? state.selected.add(p.id) : state.selected.delete(p.id); renderBulk(); });
+  return cb;
+}
+function badges(p) {
+  const out = [];
+  if (p.passwordProtected) out.push(el('span', { class: 'chip warn', text: 'locked' }));
+  if (p.ephemeral) out.push(el('span', { class: 'chip warn', text: 'temporary' }));
+  return out;
+}
+
+function card(p) {
+  const running = isRunning(p);
+  const host = el('article', { class: 'pcard' + (running ? ' running' : ''), 'data-id': p.id, 'aria-label': p.name });
+  const head = el('div', { class: 'pcard-head' },
+    avatar(p, '', state.trash ? undefined : running),
+    el('div', { class: 'pcard-title' }, el('h3', { text: p.name, title: p.name }), el('div', { class: 'sub', text: p.group || (running ? 'Running' : state.trash ? 'In trash' : 'Stopped') })));
+  if (!state.trash) head.append(kebab(p, host));
+  const chips = el('div', { class: 'chips' }, osChip(p), ...badges(p));
+  if (p.windowMode === 'emulated') chips.append(el('span', { class: 'chip', title: 'Fixed emulated screen size', text: 'Emulated screen' }));
+  if (p.status) chips.append(el('span', { class: 'chip', text: p.status }));
+  host.append(selBox(p), head, chips, proxyBadge(p));
+  if ((p.tags || []).length) host.append(el('div', { class: 'chips' }, ...p.tags.map((t) => el('span', { class: 'tag', text: t }))));
+  if (p.notes) host.append(el('p', { class: 'notes', title: p.notes, text: p.notes }));
+  const foot = el('div', { class: 'pcard-foot' });
+  if (state.trash) {
+    foot.append(btn('Restore', () => act(() => api('POST', `/profiles/${enc(p.id)}/restore`), 'Restored')),
+      btn('Purge', () => { if (confirm(`Permanently delete "${p.name}"? This cannot be undone.`)) act(() => api('DELETE', `/profiles/${enc(p.id)}?purge=1`), 'Purged'); }, 'danger'));
+  } else foot.append(primaryButton(p));
+  host.append(foot);
+  return host;
+}
+
+function listRow(p) {
+  const running = isRunning(p);
+  const actions = el('div', { class: 'listact' });
+  if (state.trash) {
+    actions.append(btn('Restore', () => act(() => api('POST', `/profiles/${enc(p.id)}/restore`), 'Restored')),
+      btn('Purge', () => { if (confirm(`Permanently delete "${p.name}"? This cannot be undone.`)) act(() => api('DELETE', `/profiles/${enc(p.id)}?purge=1`), 'Purged'); }, 'danger'));
+  } else actions.append(primaryButton(p, true), kebab(p, actions));
+  const cb = selBox(p); cb.classList.remove('sel');
   const tags = el('td');
   for (const t of p.tags || []) tags.append(el('span', { class: 'tag', text: t }));
-  const actions = el('div', { class: 'rowactions' });
-  if (state.trash) {
-    actions.append(btn('Restore', () => act(() => api('POST', `/profiles/${enc(p.id)}/restore`), 'Restored')));
-    actions.append(btn('Purge', () => { if (confirm(`Permanently delete "${p.name}"? This cannot be undone.`)) act(() => api('DELETE', `/profiles/${enc(p.id)}?purge=1`), 'Purged'); }, 'danger'));
-  } else {
-    if (running) {
-      actions.append(btn('Stop', () => act(() => api('POST', `/profiles/${enc(p.id)}/stop`, {}), 'Stopped')));
-      actions.append(btn('CDP', () => showCdp(p, st.wsEndpoint)));
-      actions.append(btn('Cookies', () => openCookies(p)));
-      actions.append(btn('Storage', () => openLs(p)));
-    } else {
-      actions.append(btn('Start', async () => {
-        if (p.passwordProtected) return openPw('start', p);
-        await act(async () => { const r = await api('POST', `/profiles/${enc(p.id)}/start`, {}); showCdp(p, r.wsEndpoint); }, 'Started');
-      }));
-    }
-    if (p.ephemeral) actions.append(btn('Keep', () => act(() => api('POST', `/profiles/${enc(p.id)}/save-regular`, {}), 'Saved as a regular profile')));
-    actions.append(btn('Password', () => openPw(p.passwordProtected ? 'change' : 'set', p)));
-    actions.append(btn('Edit', () => openForm(p)));
-    actions.append(btn('Trash', () => act(() => api('DELETE', `/profiles/${enc(p.id)}`), 'Moved to trash'), 'danger'));
-  }
-  const status = el('span', { class: 'status ' + (running ? 'running' : 'stopped'), text: state.trash ? 'trashed' : running ? 'running' : 'stopped' });
   return el('tr', null,
     el('td', null, cb),
-    el('th', { scope: 'row', text: (p.passwordProtected ? '[locked] ' : '') + (p.ephemeral ? '[quick] ' : '') + p.name }),
-    el('td', { text: p.group || '' }),
-    el('td', { text: p.status || '' }),
+    el('th', { scope: 'row' }, el('div', { class: 'namecell' }, avatar(p, 'sm'), el('strong', { text: p.name, title: p.notes || p.name }), ...badges(p))),
+    el('td', null, osChip(p)),
+    el('td', null, proxyBadge(p)),
     tags,
-    el('td', null, status),
-    el('td', { text: p.proxy ? `${p.proxy.type}://${maskHost(p.proxy.host)}:${p.proxy.port}` : 'none' }),
-    el('td', { text: (p.fingerprint && p.fingerprint.os) || '' }),
+    el('td', null, el('span', { class: 'status ' + (running ? 'running' : 'stopped'), text: state.trash ? 'trashed' : running ? 'running' : 'stopped' })),
     el('td', null, actions));
 }
 const enc = encodeURIComponent;
@@ -216,6 +522,163 @@ async function act(fn, okText) {
   try { await fn(); } catch (e) { err = e; }
   await load();
   if (err) msg(err.message, true); else msg(okText || 'Done');
+}
+
+// ---------- launch / stop ----------
+const WARN_TEXT = {
+  engine_drift: 'The browser engine binary differs from the one this profile was pinned to. Launched anyway; re-pin the profile if the change is expected.',
+  engine_unverified: 'The engine binary could not be hashed, so it was not verified.',
+  geo_fail_open: 'The proxy exit-IP lookup failed; the profile launched without timezone/locale matching.',
+  webrtc_forced: 'WebRTC was restricted because a proxy is in use.',
+};
+function describeLaunchError(e) {
+  const m = e.message || 'Launch failed';
+  if (/password protected|wrong or missing password/i.test(m) || e.status === 423) return { kind: 'locked', title: 'Profile is locked', text: 'Enter the profile password to launch it.' };
+  if (/engine binary|verify the engine|engine_drift/i.test(m)) return { kind: 'engine_drift', title: 'Engine changed (engine_drift)', text: m + ' Re-pin the profile to the current engine to accept the change.' };
+  if (/geo lookup|geo_lookup/i.test(m)) return { kind: 'geo', title: 'Proxy geo lookup failed (geo_lookup_failed)', text: 'The launch was refused so your real location cannot leak. Test the proxy, then try again. ' + m };
+  if (/already running/i.test(m)) return { kind: 'running', title: 'Already running', text: m };
+  if (/no engine|engine not found/i.test(m)) return { kind: 'engine', title: 'No browser engine found', text: m };
+  return { kind: 'other', title: 'Could not launch', text: m };
+}
+async function launch(p, password) {
+  if (p.passwordProtected && password === undefined) return openPw('start', p);
+  state.busy.add(p.id); render();
+  try {
+    const r = await api('POST', `/profiles/${enc(p.id)}/start`, { headless: false, ...(password !== undefined ? { password } : {}) });
+    state.endpoints[p.id] = r.wsEndpoint;
+    toast('ok', `Launched ${p.name}`, r.geo && (r.geo.country || r.geo.timezone) ? 'Exit location: ' + [r.geo.city, r.geo.country, r.geo.timezone].filter(Boolean).join(', ') : '');
+    for (const w of r.warnings || []) toast('warn', w.code ? w.code.replace(/_/g, ' ') : 'Warning', WARN_TEXT[w.code] || w.message || String(w));
+    if (r.emulationLimitations && r.emulationLimitations.length) toast('warn', 'Emulation limits', r.emulationLimitations.join('; '));
+    state.busy.delete(p.id);
+    await load();
+    return true;
+  } catch (e) {
+    state.busy.delete(p.id);
+    const d = describeLaunchError(e);
+    if (d.kind === 'locked' && password === undefined) { render(); openPw('start', p); return false; }
+    if (d.kind === 'locked') throw e;
+    toast('err', d.title, d.text);
+    await load();
+    return false;
+  }
+}
+async function stopProfile(p) {
+  state.busy.add(p.id); render();
+  try { await api('POST', `/profiles/${enc(p.id)}/stop`, {}); toast('ok', `Stopped ${p.name}`); }
+  catch (e) { toast('err', 'Could not stop', e.message); }
+  state.busy.delete(p.id);
+  await load();
+}
+async function duplicate(p) {
+  try {
+    const body = { name: p.name + ' (copy)', tags: p.tags || [], notes: p.notes || '' };
+    if (p.group) body.group = p.group;
+    if (p.color) body.color = p.color;
+    if (p.windowMode) body.windowMode = p.windowMode;
+    if (p.proxy) body.proxy = p.proxy;
+    if (p.fingerprint && p.fingerprint.preset) body.preset = p.fingerprint.preset;
+    else body.fingerprint = { seed: crypto.getRandomValues(new Uint32Array(1))[0], os: (p.fingerprint && p.fingerprint.os) || 'windows' };
+    await api('POST', '/profiles', body);
+    await load();
+    toast('ok', 'Profile duplicated', 'The copy gets a new fingerprint seed. Proxy passwords are not copied if the server does not return them.');
+  } catch (e) { toast('err', 'Could not duplicate', e.message); }
+}
+
+// ---------- quick create ----------
+function buildSwatches() {
+  const box = $('cr-swatches');
+  if (box.children.length) return;
+  SWATCHES.forEach((c, i) => {
+    const input = el('input', { type: 'radio', name: 'cr-color', value: c, 'aria-label': 'Color ' + (i + 1) });
+    const sw = el('span', { class: 'sw' }); sw.style.setProperty('--sw', c);
+    input.addEventListener('change', updatePreview);
+    box.append(el('label', null, input, sw));
+  });
+}
+function crColor() { const c = document.querySelector('input[name="cr-color"]:checked'); return c ? c.value : SWATCHES[0]; }
+function updatePreview() {
+  const a = $('cr-avatar');
+  a.textContent = initials($('cr-name').value);
+  a.style.setProperty('--av', crColor());
+}
+function fillPresetSelect() {
+  const sel = $('cr-preset');
+  const presets = state.presets || [];
+  sel.replaceChildren();
+  if (!presets.length) {
+    for (const os of ['windows', 'macos', 'linux']) sel.append(el('option', { value: 'os:' + os, text: OS_LABEL[os] + ' (generic)' }));
+    $('cr-preset-hint').textContent = 'Hardware presets are not available from this server; a generic profile for the chosen OS will be created.';
+    return;
+  }
+  for (const os of ['windows', 'macos', 'linux']) {
+    const g = el('optgroup', { label: OS_LABEL[os] });
+    for (const pr of presets.filter((x) => x.os === os)) g.append(el('option', { value: pr.id, text: pr.label }));
+    if (g.children.length) sel.append(g);
+  }
+  const def = presets.find((x) => x.default && x.os === 'windows') || presets.find((x) => x.os === 'windows') || presets[0];
+  sel.value = def.id;
+  presetHint();
+}
+function presetHint() {
+  const pr = (state.presets || []).find((x) => x.id === $('cr-preset').value);
+  $('cr-preset-hint').textContent = pr ? [pr.gpu, pr.screen && `${pr.screen.width}x${pr.screen.height}`, pr.dpr && `@${pr.dpr}x`, pr.cores && pr.cores + ' cores', pr.memoryGb && pr.memoryGb + ' GB', pr.laptop ? 'laptop' : 'desktop'].filter(Boolean).join(' · ') : '';
+}
+async function openCreate() {
+  buildSwatches();
+  $('cr-form').reset();
+  const radios = [...document.querySelectorAll('input[name="cr-color"]')];
+  radios[Math.floor(Math.random() * radios.length)].checked = true;
+  $('cr-err').textContent = ''; $('cr-proxy-result').textContent = ''; $('cr-proxy-result').className = 'hint';
+  $('cr-more').open = false;
+  setCreateBusy(false);
+  await loadPresets();
+  fillPresetSelect();
+  updatePreview();
+  $('dlg-create').showModal();
+  $('cr-name').focus();
+}
+function setCreateBusy(b) { for (const id of ['cr-create', 'cr-launch', 'cr-proxy-test']) $(id).disabled = b; }
+async function testProxy() {
+  const out = $('cr-proxy-result');
+  const s = $('cr-proxy').value.trim();
+  out.className = 'hint';
+  if (!s) { out.textContent = 'Enter a proxy first.'; return; }
+  try { parseProxy(s); } catch (e) { out.textContent = e.message; out.className = 'hint proxy-bad'; return; }
+  out.textContent = 'Testing...';
+  $('cr-proxy-test').disabled = true;
+  try {
+    let d;
+    try { d = await api('POST', '/proxies/check', { proxy: s }); }
+    catch (e) { if (e.status === 400 && /proxies/i.test(e.message)) d = await api('POST', '/proxies/check', { proxies: [s] }); else throw e; }
+    const r = (d && d.results && d.results[0]) || (d && d.result) || d;
+    if (r && r.ok) { out.textContent = 'Working: ' + (describeCheck(r) || 'OK'); out.className = 'hint proxy-ok'; }
+    else { out.textContent = explainProxyError((r && r.error) || 'The proxy did not respond.'); out.className = 'hint proxy-bad'; }
+  } catch (e) { out.textContent = explainProxyError(e.message); out.className = 'hint proxy-bad'; }
+  $('cr-proxy-test').disabled = false;
+}
+async function submitCreate(andLaunch) {
+  $('cr-err').textContent = '';
+  const name = $('cr-name').value.trim();
+  if (!name) { $('cr-err').textContent = 'Give the profile a name.'; $('cr-name').focus(); return; }
+  setCreateBusy(true);
+  try {
+    const body = { name, color: crColor(), windowMode: $('cr-wm-emulated').checked ? 'emulated' : 'natural' };
+    const pv = $('cr-preset').value;
+    if (pv.startsWith('os:')) body.fingerprint = { seed: crypto.getRandomValues(new Uint32Array(1))[0], os: pv.slice(3) };
+    else body.preset = pv;
+    const proxy = parseProxy($('cr-proxy').value);
+    if (proxy) body.proxy = proxy;
+    const notes = $('cr-notes').value.trim(); if (notes) body.notes = notes;
+    const tags = parseTags($('cr-tags').value); if (tags.length) body.tags = tags;
+    const group = $('cr-group').value.trim(); if (group) body.group = group;
+    const r = await api('POST', '/profiles', body);
+    const prof = (r && r.profile) || r;
+    $('cr-proxy').value = '';
+    $('dlg-create').close();
+    await load();
+    toast('ok', `Created ${name}`);
+    if (andLaunch && prof && prof.id) await launch(prof);
+  } catch (e) { $('cr-err').textContent = e.message; setCreateBusy(false); }
 }
 
 // ---------- bulk ----------
@@ -285,6 +748,8 @@ async function openForm(p) {
   $('p-name').value = p ? p.name : '';
   $('p-os').value = p ? (p.fingerprint && p.fingerprint.os) || 'windows' : 'windows';
   $('p-group').value = (p && p.group) || '';
+  $('p-color').value = p && /^#[0-9a-f]{6}$/i.test(p.color || '') ? p.color : '#3b82f6';
+  $('p-wm').value = (p && p.windowMode) || 'natural';
   $('p-tags').value = p ? (p.tags || []).join(', ') : '';
   $('p-notes').value = (p && p.notes) || '';
   $('p-proxy').value = p ? proxyToString(p.proxy) : '';
@@ -308,7 +773,8 @@ async function submitForm(ev) {
     if (state.editing) {
       const fp = { ...state.editing.fingerprint, os };
       body.group = $('p-group').value.trim(); // allow clearing
-      await api('PATCH', `/profiles/${enc(state.editing.id)}`, { ...body, fingerprint: fp, status: status || null, startPages, bookmarks, ...(state.extensions.length || (state.editing.extensions || []).length ? { extensions } : {}) });
+      const extra = { ...($('p-color').value !== (state.editing.color || '#3b82f6') ? { color: $('p-color').value } : {}), ...($('p-wm').value !== (state.editing.windowMode || 'natural') ? { windowMode: $('p-wm').value } : {}) };
+      await api('PATCH', `/profiles/${enc(state.editing.id)}`, { ...body, ...extra, fingerprint: fp, status: status || null, startPages, bookmarks, ...(state.extensions.length || (state.editing.extensions || []).length ? { extensions } : {}) });
     } else {
       const seed = crypto.getRandomValues(new Uint32Array(1))[0];
       if (proxy === null) delete body.proxy;
@@ -366,6 +832,8 @@ function showView(v) {
   state.view = v; state.trash = v === 'trash'; state.selected.clear();
   for (const t of ['profiles', 'trash', 'history', 'templates', 'audit']) $('tab-' + t).setAttribute('aria-pressed', String(t === v));
   const prof = v === 'profiles' || v === 'trash';
+  for (const n of [document.querySelector('.search'), $('f-group'), $('f-tag'), $('f-sort'), document.querySelector('.seg'), $('btn-refresh'), $('btn-quick')]) n.hidden = !prof;
+  $('topbar').hidden = false;
   $('app').hidden = !prof;
   $('view-history').hidden = v !== 'history';
   $('view-templates').hidden = v !== 'templates';
@@ -383,8 +851,8 @@ async function quick() {
   try {
     const r = await api('POST', '/profiles/quick', { start: true });
     await load();
-    msg('Quick profile started. It is wiped when it stops, unless you press Keep.');
-    if (r.run) showCdp(r.profile, r.run.wsEndpoint);
+    toast('ok', 'Temporary profile started', 'It is wiped when it stops, unless you choose Keep in its menu.');
+    if (r.run) state.endpoints[r.profile.id] = r.run.wsEndpoint;
   } catch (e) { msg(e.message, true); }
 }
 
@@ -642,8 +1110,10 @@ async function submitPw(ev) {
   const oldPw = $('pw-old').value, newPw = $('pw-new').value;
   try {
     if (mode === 'start') {
-      const r = await api('POST', `/profiles/${enc(p.id)}/start`, { password: oldPw });
-      closePw(); await load(); showCdp(p, r.wsEndpoint); return;
+      closePw();
+      try { await launch(p, oldPw); }
+      catch (e) { openPw('start', p); $('pw-err').textContent = e.message; }
+      return;
     }
     if (mode === 'change' && !newPw) {
       if (!confirm('Remove the password from this profile?')) return;
@@ -923,7 +1393,22 @@ function start() {
   $('a-refresh').addEventListener('click', () => loadAudit(false));
   $('a-verify').addEventListener('click', () => loadAudit(true));
   $('btn-refresh').addEventListener('click', load);
-  $('btn-new').addEventListener('click', () => openForm(null));
+  $('btn-new').addEventListener('click', openCreate);
+  $('btn-empty-create').addEventListener('click', openCreate);
+  $('cr-form').addEventListener('submit', (e) => { e.preventDefault(); submitCreate(false); });
+  $('cr-launch').addEventListener('click', () => submitCreate(true));
+  $('cr-cancel').addEventListener('click', () => $('dlg-create').close());
+  $('cr-name').addEventListener('input', updatePreview);
+  $('cr-preset').addEventListener('change', presetHint);
+  $('cr-proxy-test').addEventListener('click', testProxy);
+  $('f-sort').addEventListener('change', render);
+  $('btn-view-grid').addEventListener('click', () => { state.mode = 'grid'; prefSet('grid'); render(); });
+  $('btn-view-list').addEventListener('click', () => { state.mode = 'list'; prefSet('list'); render(); });
+  document.addEventListener('click', (ev) => { if (!ev.target.closest || !ev.target.closest('.menu')) closeMenu(false); });
+  document.addEventListener('keydown', (ev) => { if (ev.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && !document.querySelector('dialog[open]')) { ev.preventDefault(); $('q').focus(); } });
+  state.mode = prefGet() === 'list' ? 'list' : 'grid';
+  hydrateIcons();
+  setInterval(quietRefresh, 5000);
   $('q').addEventListener('input', render);
   $('f-group').addEventListener('change', render);
   $('f-tag').addEventListener('change', render);

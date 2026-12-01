@@ -42,6 +42,8 @@ export class ApiClient {
   }
 
   status() { return this.request('GET', '/v1/status'); }
+  async listPresets() { return ((await this.request('GET', '/v1/presets'))?.presets ?? []) as any[]; }
+  proxyCheckProfile(id: string) { return this.request('POST', `/v1/profiles/${encodeURIComponent(id)}/proxy-check`, {}); }
   async listProfiles(opts: { trash?: boolean } = {}) {
     const r = await this.request('GET', `/v1/profiles${opts.trash ? '?trash=1' : ''}`);
     return (r?.profiles ?? []) as any[];

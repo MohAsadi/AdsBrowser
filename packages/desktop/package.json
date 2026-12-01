@@ -1,0 +1,11 @@
+{
+  "name": "@abx/desktop",
+  "version": "0.0.1",
+  "private": true,
+  "main": "src/main.cjs",
+  "description": "AdsBrowser desktop shell (Electron)",
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "45.3.4"
+  }
+}

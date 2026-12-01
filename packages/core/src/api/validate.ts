@@ -1,5 +1,6 @@
 /** Strict request-body validation for the API. Every failure is an HttpError(400) with a fixed, safe message. */
 import { HttpError } from './http.js';
+import { randomInt } from 'node:crypto';
 import { getPreset } from '../fingerprint/presets.js';
 import { parseProxy } from '../proxy/parse.js';
 import type { ProxyConfig } from '../engine/adapter.js';
@@ -119,9 +120,25 @@ export interface ProfileDeps { statuses?: StatusStore; knownExtension?: (id: str
 
 const FP_KEYS = ['seed', 'os', 'preset', 'userAgent', 'screen', 'hardwareConcurrency', 'deviceMemory', 'gpu', 'timezone', 'languages', 'geolocation', 'webrtc', 'availScreen', 'viewport', 'devicePixelRatio'] as const;
 
-function checkFingerprint(f: unknown): ProfileData['fingerprint'] {
+/**
+ * A preset id lets the server fill in what the client need not know: a random 31-bit seed and the preset's OS.
+ * Explicit seed/os are kept (and the preset/os consistency check below still applies).
+ */
+function withPresetDefaults(f: O, topPreset?: unknown): O {
+  const id = f.preset ?? topPreset;
+  const pr = typeof id === 'string' && id.length <= 64 ? getPreset(id) : undefined;
+  if (!pr) return f;
+  const out: O = { ...f, preset: pr.id };
+  if (out.seed === undefined) out.seed = randomInt(0, 2 ** 31);
+  if (out.os === undefined) out.os = pr.os;
+  return out;
+}
+
+function checkFingerprint(f0: unknown, topPreset?: unknown): ProfileData['fingerprint'] {
+  if (topPreset !== undefined && (typeof topPreset !== 'string' || !getPreset(topPreset))) bad('preset is not a known preset id');
+  const f = f0 === undefined && topPreset !== undefined ? {} : f0;
   if (!f || typeof f !== 'object' || Array.isArray(f)) bad('fingerprint {seed, os} is required');
-  const o = f as O;
+  const o = withPresetDefaults(f as O, topPreset);
   for (const k of Object.keys(o)) if (FORBIDDEN_KEYS.has(k)) bad('fingerprint contains a forbidden key');
   if (typeof o.seed !== 'number' || !Number.isFinite(o.seed) || !['windows', 'macos', 'linux'].includes(o.os as string)) bad('fingerprint {seed, os} is required');
   if (JSON.stringify(o).length > 8192) bad('fingerprint is too large');
@@ -157,10 +174,22 @@ export function validateProfileData(b: O, partial: boolean, deps: ProfileDeps = 
     if ((b.name as string).length > 200) bad('name is too long');
     out.name = b.name;
   }
-  if (!partial || 'fingerprint' in b) out.fingerprint = checkFingerprint(b.fingerprint);
+  // Create: `preset` at the top level (with no fingerprint, or a fingerprint without seed/os) is shorthand for fingerprint.preset.
+  if (!partial || 'fingerprint' in b) out.fingerprint = checkFingerprint(b.fingerprint, partial ? undefined : b.preset);
   if ('group' in b) {
     if (b.group !== null && (typeof b.group !== 'string' || b.group.length > 200)) bad('group must be a string (max 200)');
     out.group = b.group ?? undefined;
+  }
+  if ('color' in b) {
+    if (b.color === null) out.color = undefined;
+    else {
+      if (typeof b.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(b.color)) bad('color must be a #rrggbb string');
+      out.color = (b.color as string).toLowerCase();
+    }
+  }
+  if ('windowMode' in b) {
+    if (b.windowMode === null) out.windowMode = undefined;
+    else out.windowMode = oneOf(b, 'windowMode', ['natural', 'emulated'] as const);
   }
   if ('notes' in b) {
     if (b.notes !== null && (typeof b.notes !== 'string' || b.notes.length > 20000)) bad('notes must be a string (max 20000)');

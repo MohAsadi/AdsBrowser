@@ -34,6 +34,11 @@ export interface LaunchSpec {
   startUrls?: string[];
   /** Absolute dirs of unpacked, integrity-checked extensions to load (see features/extensions). */
   extensionDirs?: string[];
+  /**
+   * Window behaviour of a HEADFUL start (ignored when headless: always emulated). 'natural' (default in the Launcher): do not pin the
+   * window/screen to the preset (no --window-size/--window-position/--screen-info/--force-device-scale-factor). 'emulated': pin it.
+   */
+  windowMode?: 'natural' | 'emulated';
 }
 
 /** Launch URLs for a spec (never empty). */

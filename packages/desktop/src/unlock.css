@@ -1,0 +1,18 @@
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 "Segoe UI", system-ui, sans-serif; background: #12151c; color: #e6e9ef; }
+main { max-width: 400px; margin: 0 auto; padding: 28px 24px; }
+h1 { font-size: 22px; margin: 12px 0 4px; }
+.muted { color: #9aa3b2; font-size: 13px; }
+label { display: block; margin: 12px 0; }
+input[type=password] { display: block; width: 100%; margin-top: 4px; padding: 9px 10px; border: 1px solid #343b4a; border-radius: 6px; background: #0c0e13; color: inherit; font: inherit; }
+input:focus { outline: 2px solid #4c8dff; }
+.check { display: flex; gap: 8px; align-items: center; }
+button { font: inherit; cursor: pointer; }
+#go { width: 100%; padding: 10px; border: 0; border-radius: 6px; background: #3b7cff; color: #fff; font-weight: 600; margin-top: 8px; }
+#go:disabled { opacity: .55; cursor: default; }
+.link { background: none; border: 0; color: #7fb0ff; padding: 0; text-decoration: underline; }
+#forget { display: block; margin: 14px auto 0; }
+.banner { background: #3a2e12; border: 1px solid #7a6420; color: #f3dca0; padding: 10px 12px; border-radius: 6px; margin: 12px 0; font-size: 13px; }
+.err { color: #ff8b8b; background: #3a1616; border: 1px solid #7a2a2a; padding: 8px 10px; border-radius: 6px; }
+[hidden] { display: none !important; }

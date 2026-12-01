@@ -115,6 +115,7 @@ const TOOLS: ToolDef[] = [
   { name: 'list_history', level: 'read', description: 'List recorded profile actions (created/started/stopped/renamed/cookies_*...). Never contains cookie values or passwords.' + DATA,
     inputSchema: obj({ profileId: S, action: { type: 'string', description: 'Comma-separated action filter' }, user: S, from: N, to: N, limit: N }),
     run: (c, a) => c.history(pick(a, ['profileId', 'action', 'user', 'from', 'to', 'limit']) as any) },
+  { name: 'list_presets', level: 'read', description: 'List the hardware presets (id, label, OS family, GPU, screen, DPR, cores, memory, laptop, default) usable as "preset" when creating a profile. One default per OS family.', inputSchema: obj({}), run: (c) => c.listPresets() },
   { name: 'list_templates', level: 'read', description: 'List profile templates.' + SAFETY, inputSchema: obj({}), run: (c) => c.listTemplates() },
   { name: 'list_statuses', level: 'read', description: 'List the allowed profile status labels.', inputSchema: obj({}), run: (c) => c.listStatuses() },
   { name: 'list_extensions', level: 'read', description: 'List installed extensions with their permission warnings (including the wallet theft-risk notice).' + DATA, inputSchema: obj({}), run: (c) => c.listExtensions() },

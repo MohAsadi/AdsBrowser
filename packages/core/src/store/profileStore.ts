@@ -39,7 +39,19 @@ export interface ProfileData {
   engine?: EnginePin;
   /** Let this profile launch when the exit-IP geo lookup fails (default false: fail closed). */
   geoFailOpen?: boolean;
+  /** UI accent colour, strict #rrggbb (lowercase). */
+  color?: string;
+  /**
+   * Headful window behaviour. 'natural' (default): a normal, freely resizable browser window on the real monitor (only geolocation +
+   * what the engine spoofs itself is applied). 'emulated': screen/viewport/DPR/window bounds are pinned to the preset. Headless is always emulated.
+   */
+  windowMode?: WindowMode;
+  /** Last proxy check (POST /v1/profiles/:id/proxy-check); never holds credentials. Cleared when the proxy changes. */
+  proxyCheck?: ProxyCheckSummary;
 }
+
+export type WindowMode = 'natural' | 'emulated';
+export interface ProxyCheckSummary { at: number; ok: boolean; country?: string; city?: string; exitIp?: string; latencyMs?: number }
 
 export interface EnginePin { sha256: string; version: string; id: string; pinnedAt: number }
 export interface EngineFingerprint { sha256: string; version: string; id: string }
@@ -349,7 +361,12 @@ export class ProfileStore {
     const { lock: _l, passwordProtected: _p, ephemeral: _e, engine: _en, id: _i, createdAt: _c, deletedAt: _d, ...clean } =
       patch as Partial<ProfileData> & { lock?: unknown; passwordProtected?: unknown; id?: unknown; createdAt?: unknown; deletedAt?: unknown };
     this.validate(clean);
-    const next = this.rawUpdate(id, (d) => ({ ...d, ...clean }));
+    const next = this.rawUpdate(id, (d) => {
+      const merged = { ...d, ...clean };
+      // A stored proxy check describes the OLD proxy: drop it whenever the proxy changes (PATCH, assign, import...) unless the caller sets a fresh one.
+      if ('proxy' in clean && !('proxyCheck' in clean) && JSON.stringify(clean.proxy ?? null) !== JSON.stringify(d.proxy ?? null)) delete merged.proxyCheck;
+      return merged;
+    });
     this.audit?.record('profile.update', { profileId: id, fields: Object.keys(clean) });
     return next;
   }

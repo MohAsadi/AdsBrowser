@@ -85,15 +85,18 @@ describe('feature panels', () => {
   it('ships the panels, builds DOM with textContent only, and only talks to the /api proxy', async () => {
     const html = (await call('GET', '/')).text;
     const js = (await call('GET', '/app.js')).text;
-    for (const id of ['dlg-proxy', 'dlg-import', 'dlg-cookies', 'dlg-status', 'dlg-ext', 'dlg-pw', 'view-history', 'view-templates', 'view-audit', 'btn-quick', 'a-verify', 'p-startpages', 'p-bookmarks', 'p-status', 'p-ext', 'dlg-settings', 'btn-settings', 'se-onebyone', 'se-trash', 'rot-form', 'dlg-ls']) {
+    for (const id of ['dlg-proxy', 'dlg-import', 'dlg-cookies', 'dlg-status', 'dlg-ext', 'dlg-pw', 'view-history', 'view-templates', 'view-audit', 'btn-quick', 'a-verify', 'p-startpages', 'p-bookmarks', 'p-status', 'p-ext', 'dlg-settings', 'btn-settings', 'se-onebyone', 'se-trash', 'rot-form', 'dlg-ls', 'dlg-create', 'cr-form', 'cr-name', 'cr-swatches', 'cr-preset', 'cr-proxy', 'cr-proxy-test', 'cr-launch', 'cr-create', 'cr-wm-natural', 'cr-wm-emulated', 'cards', 'toasts', 'statusbar', 'sb-engine', 'sb-running', 'btn-new', 'btn-view-grid', 'btn-view-list', 'f-sort', 'btn-empty-create', 'tab-profiles', 'tab-trash', 'btn-proxies', 'btn-ext', 'tab-history', 'tab-templates']) {
       expect(html, id).toContain(`id="${id}"`);
     }
-    for (const route of ['/proxies/parse', '/proxies/check', '/proxies/assign', '/profiles/import', '/templates', '/history', '/audit', '/statuses', '/extensions', '/profiles/quick', '/save-regular', '/password', '/cookies', '/settings', '/rotations', '/proxies/change-ip', '/localstorage']) {
+    for (const route of ['/proxies/parse', '/proxies/check', '/proxies/assign', '/profiles/import', '/templates', '/history', '/audit', '/statuses', '/extensions', '/profiles/quick', '/save-regular', '/password', '/cookies', '/settings', '/rotations', '/proxies/change-ip', '/localstorage', '/presets', '/proxy-check', '/start', '/stop']) {
       expect(js, route).toContain(route);
     }
     expect(js).not.toMatch(/fetch\(\s*['"`]https?:/);
     expect(js).not.toMatch(/\.(innerHTML|outerHTML)|insertAdjacentHTML|document\.write|eval\(|new Function/);
-    expect(js).not.toMatch(/localStorage/); // secrets (cookies, passwords) are never persisted by the UI
+    // secrets (cookies, passwords, tokens) are never persisted: the only browser storage use is the cards/list layout choice
+    for (const m of js.matchAll(/prefStore\(\)\.(?:get|set)Item\(([^)]*)\)/g)) expect(m[1]).toContain('VIEW');
+    expect(js).toContain("const VIEW_KEY = 'abx.view'");
+    expect(js).not.toMatch(/prefStore\(\)\.setItem\([^)]*(?:cookie|password|secret|token)/i);
     expect(html).not.toMatch(/<input[^>]*type="password"[^>]*value=/i);
     // the change-IP URL is a secret: its field is a password input and is cleared after use
     expect(html).toMatch(/<input id="rot-url" type="password"/);
@@ -195,5 +198,64 @@ describe('/api proxy', () => {
     const l = await a.listen();
     expect(l.url).toContain(`/#token=${a.token}`);
     await a.close();
+  });
+});
+
+describe('manager redesign (cards, quick create, status bar)', () => {
+  it('forwards presets, proxy-check, start/stop and status through the proxy', async () => {
+    seen = [];
+    for (const [m, p] of [['GET', '/api/presets'], ['POST', '/api/profiles/abc/proxy-check'], ['POST', '/api/profiles/abc/start'], ['POST', '/api/profiles/abc/stop'], ['GET', '/api/status'], ['POST', '/api/proxies/check']] as const) {
+      const r = await call(m, p, { headers: authed({ 'content-type': 'application/json' }), body: m === 'GET' ? undefined : '{"headless":false}' });
+      expect(r.status, p).toBe(201);
+    }
+    expect(seen.map((s) => s.url)).toEqual(['/v1/presets', '/v1/profiles/abc/proxy-check', '/v1/profiles/abc/start', '/v1/profiles/abc/stop', '/v1/status', '/v1/proxies/check']);
+    expect(seen[2].body).toBe('{"headless":false}');
+    for (const s of seen) expect(s.headers.authorization).toBe(`Bearer ${API_KEY}`);
+  });
+
+  it('is CSP-clean: no style attributes or setAttribute(style), colors via CSSOM custom properties only', async () => {
+    const html = (await call('GET', '/')).text;
+    const js = (await call('GET', '/app.js')).text;
+    expect(html).not.toMatch(/\sstyle\s*=/i);
+    expect(js).not.toMatch(/setAttribute\(\s*['"]style['"]/);
+    expect(js).not.toMatch(/\.cssText|\.on[a-z]+\s*=\s*function|\bon(click|change|input|submit)\s*=\s*['"]/);
+    expect(js).toMatch(/style\.setProperty\('--av'/);
+    expect(js).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/);
+    const csp = (await call('GET', '/')).headers['content-security-policy'] as string;
+    expect(csp).toContain("style-src 'self'");
+    expect(csp).not.toContain('unsafe-inline');
+  });
+
+  it('ships the quick-create contract: presets dropdown, proxy test, window modes, create + launch', async () => {
+    const js = (await call('GET', '/app.js')).text;
+    expect(js).toContain("api('GET', '/presets')");
+    expect(js).toContain("{ proxy: s }");
+    expect(js).toMatch(/windowMode: \$\('cr-wm-emulated'\)\.checked \? 'emulated' : 'natural'/);
+    expect(js).toContain("body.preset = pv");
+    expect(js).toContain("headless: false");
+    expect(js).toContain('proxy-check');
+    for (const code of ['engine_drift', 'geo_lookup_failed']) expect(js).toContain(code);
+    // a quick-create never sends seed/os when the server provides presets
+    expect(js).toMatch(/pv\.startsWith\('os:'\)/);
+  });
+
+  it('draws OS icons and avatars with DOM APIs (no external assets)', async () => {
+    const js = (await call('GET', '/app.js')).text;
+    expect(js).toContain('createElementNS');
+    for (const i of ['windows', 'apple', 'linux']) expect(js).toContain(`${i}:`);
+    const css = (await call('GET', '/style.css')).text;
+    expect(css).toContain('prefers-color-scheme: dark');
+    expect(css).toContain(':focus-visible');
+    expect(css).toMatch(/@media \(max-width: 1000px\)/);
+    expect(css).not.toMatch(/url\(/);
+  });
+
+  it('keeps the token flow: #token fragment, no login screen when present, manual fallback', async () => {
+    const js = (await call('GET', '/app.js')).text;
+    const html = (await call('GET', '/')).text;
+    expect(js).toContain('(?:^#|&)token=');
+    expect(js).toContain("history.replaceState(null, '', location.pathname)");
+    expect(js).toContain('state.token ? enter() : showLogin()');
+    expect(html).toContain('id="login" hidden');
   });
 });

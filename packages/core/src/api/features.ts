@@ -12,7 +12,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { LauncherError } from '../launcher/launcher.js';
-import { ProfilePasswordError, type Profile, type ProfileData } from '../store/profileStore.js';
+import { ProfilePasswordError, type Profile, type ProfileData, type ProxyCheckSummary } from '../store/profileStore.js';
 import type { ApiOptions } from './server.js';
 import { ApiState, type StoredRotation, type StoredSchedule, type StoredSettings, type StoredTask } from './state.js';
 import { HttpError } from './http.js';
@@ -337,6 +337,33 @@ export function createFeatures(deps: FeatureDeps) {
     }
     return { proxy: proxyOrBad(inner, `${what}[${i}]`), status };
   });
+
+  /**
+   * Check the profile's SAVED proxy with the stored password (server-side only), through the same SSRF guard as /v1/proxies/check.
+   * Persists and returns the sanitized summary; the proxy and its password are never part of the response.
+   */
+  async function profileProxyCheck(req: IncomingMessage, res: ServerResponse, id: string) {
+    const p = requireProfile(id);
+    exact(await needBody(req), [], 'body');
+    if (!p.proxy) throw new HttpError(409, 'Profile has no proxy');
+    const proxy = p.proxy;
+    const pinned = await guardProxy(proxy);
+    let summary: ProxyCheckSummary, error: string | undefined;
+    if (!pinned) { summary = { at: Date.now(), ok: false }; error = CHECK_BLOCKED; }
+    else {
+      const [r] = await checkProxies([pinned], { ...(opts.proxyCheck ?? {}), concurrency: 1 });
+      summary = { at: Date.now(), ok: r!.ok, ...(r!.ok ? {
+        ...(r!.country ? { country: r!.country } : {}), ...(r!.exitIp ? { exitIp: r!.exitIp } : {}),
+        ...((r as { city?: string }).city ? { city: (r as { city?: string }).city } : {}),
+      } : {}), latencyMs: r!.latencyMs };
+      if (!r!.ok) error = CHECK_FAILED;
+    }
+    // The proxy may have been replaced while the check ran: then the result belongs to the old one and is not stored.
+    const now = store.get(id);
+    if (now && JSON.stringify(now.proxy ?? null) === JSON.stringify(proxy)) store.update(id, { proxyCheck: summary });
+    opts.audit?.record('proxy.check', { profileId: id, ok: summary.ok });
+    send(res, 200, { ...summary, ...(error ? { error } : {}) });
+  }
 
   // ---------- route groups ----------
   async function proxiesRoute(req: IncomingMessage, res: ServerResponse, method: string, sub: string | undefined) {
@@ -1147,6 +1174,9 @@ export function createFeatures(deps: FeatureDeps) {
           case 'robot': case 'workflow':
             if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
             await runRoute(req, res, r2, r3); return true;
+          case 'proxy-check':
+            if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+            await profileProxyCheck(req, res, r2); return true;
           case 'abort':
             if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
             requireProfile(r2); await readBody(req);

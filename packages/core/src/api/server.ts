@@ -16,6 +16,7 @@ import { createFeatures, launcherHttpError, type ApiSettings, type CdpLike } fro
 import { bad, maskProxy, obj, validateProfileData } from './validate.js';
 import type { Vault } from '../vault/vault.js';
 import { createVaultRoutes } from './vault.js';
+import { describePresets } from '../fingerprint/presets.js';
 
 export interface ApiOptions {
   launcher: Launcher;
@@ -178,7 +179,12 @@ export function createApiServer(opts: ApiOptions) {
     const [, r1, id, action] = parts;
 
     if (r1 === 'status' && parts.length === 2 && method === 'GET') {
-      return send(res, 200, { ok: true, engine: opts.launcher.engineId, running: opts.launcher.list().length, kdf: opts.store.kdfName(), exportDir });
+      const running = opts.launcher.list().length;
+      return send(res, 200, { ok: true, engine: opts.launcher.engineId, running, runningProfiles: running, kdf: opts.store.kdfName(), exportDir });
+    }
+    if (r1 === 'presets' && parts.length === 2) {
+      if (method !== 'GET') throw new HttpError(405, 'Method not allowed');
+      return send(res, 200, { presets: describePresets() });
     }
     if (vaultApi && (await vaultApi.handle(req, res, url, parts.slice(1), method))) return;
     if (await features.handle(req, res, url, parts.slice(1), method)) return;
@@ -234,7 +240,7 @@ export function createApiServer(opts: ApiOptions) {
         const i = await features.startQueued(() => opts.launcher.start(id, { headless: b.headless === true, password: b.password }));
         features.clearFailures(id, req);
         features.record('started', id, { details: { headless: b.headless === true } });
-        return send(res, 200, { port: i.port, wsEndpoint: i.wsEndpoint, pid: i.pid, ...(i.warnings?.length ? { warnings: i.warnings } : {}), ...(i.geo ? { geo: i.geo } : {}), ...(i.emulationLimitations?.length ? { emulationLimitations: i.emulationLimitations } : {}) });
+        return send(res, 200, { port: i.port, wsEndpoint: i.wsEndpoint, pid: i.pid, ...(i.warnings?.length ? { warnings: i.warnings } : {}), ...(i.geo ? { geo: i.geo } : {}), ...(i.emulationLimitations?.length ? { emulationLimitations: i.emulationLimitations } : {}), windowMode: i.windowMode });
       } catch (e) {
         if (e instanceof LauncherError) {
           if (e.code === 'locked') features.failedPassword(id, req);

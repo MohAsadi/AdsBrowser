@@ -79,7 +79,7 @@ export class FingerprintChromiumAdapter implements EngineAdapter {
     if (fp.languages?.length) args.push(`--lang=${fp.languages[0]}`, `--accept-lang=${fp.languages.join(',')}`); // [README]
     if (fp.hardwareConcurrency) args.push(`--fingerprint-hardware-concurrency=${fp.hardwareConcurrency}`); // [README]
     // Real window + (headless) virtual display match the profile from the first frame; CDP emulation then only has to confirm them.
-    args.push(...geometryLaunchArgs(fp as Parameters<typeof geometryLaunchArgs>[0], spec.headless));
+    args.push(...geometryLaunchArgs(fp as Parameters<typeof geometryLaunchArgs>[0], spec.headless, spec.windowMode));
     if (this.disableSpoofing.length) args.push(`--disable-spoofing=${this.disableSpoofing.join(',')}`);   // [README] diagnostics: turns spoofing OFF
     if (spec.headless) args.push('--headless=new');
     if (spec.proxy) {

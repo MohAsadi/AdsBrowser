@@ -9,6 +9,10 @@
     "build": "npm -w @abx/core run build",
     "acceptance": "node tests/run.mjs",
     "acceptance:local": "node tests/run.mjs --local",
-    "start": "node scripts/start.mjs"
+    "start": "node scripts/start.mjs",
+    "desktop:build": "node scripts/desktop-package.mjs",
+    "desktop:package": "node scripts/desktop-package.mjs",
+    "desktop:shortcut": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/desktop-shortcut.ps1",
+    "desktop:test": "node scripts/desktop-test.mjs"
   }
 }

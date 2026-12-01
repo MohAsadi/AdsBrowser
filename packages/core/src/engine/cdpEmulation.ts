@@ -122,9 +122,12 @@ export function nativeWindowBounds(g: ScreenGeometry, chrome: { w: number; h: nu
  *    `--window-size/--window-position`: viewport + the window's non-client area (see nativeWindowBounds).
  *  - headful: `--window-size/--window-position` (outer bounds, clamped to the screen) and `--force-device-scale-factor=D`; the real
  *    display cannot be replaced, the CDP layer emulates the screen on page targets only.
- * Empty when the profile has no screen/viewport.
+ * Empty when the profile has no screen/viewport, and for a headful window in 'natural' mode (see below).
  */
-export function geometryLaunchArgs(fp: Partial<Pick<FullFingerprint, 'screen' | 'viewport' | 'platform' | 'availScreen' | 'devicePixelRatio' | 'colorDepth'>>, headless: boolean | undefined): string[] {
+export function geometryLaunchArgs(fp: Partial<Pick<FullFingerprint, 'screen' | 'viewport' | 'platform' | 'availScreen' | 'devicePixelRatio' | 'colorDepth'>>, headless: boolean | undefined, windowMode?: 'natural' | 'emulated'): string[] {
+  // HEADFUL + 'natural': a normal resizable window on the real monitor (real size, DPR and work area). No --window-size/--window-position/
+  // --force-device-scale-factor: they would clip or rescale the window to the preset. Headless is always emulated.
+  if (!headless && windowMode === 'natural') return [];
   if (!fp.screen || !fp.viewport || !fp.platform) return [];
   const g = screenGeometryFor(fp as Pick<FullFingerprint, 'screen' | 'viewport' | 'platform'>);
   if (!g) return [];
@@ -157,13 +160,16 @@ export function updateScreenParams(g: ScreenGeometry, screenId: string): Record<
  * override (setNavigatorOverrides is platform-only and deprecated; addScreen/updateScreen are headless-only and do not
  * feed Emulation.setDeviceMetricsOverride's screen), and setDeviceMetricsOverride must stay page-only (see below).
  */
-export function emulationLimitations(fp: Partial<FullFingerprint>, scope: EmulationScope = 'full', o: { nativeScreen?: boolean } = {}): string[] {
+export function emulationLimitations(fp: Partial<FullFingerprint>, scope: EmulationScope = 'full', o: { nativeScreen?: boolean; natural?: boolean } = {}): string[] {
   const l: string[] = [];
   if (fp.deviceMemory !== undefined) l.push('deviceMemory');
+  // Natural window mode: nothing about the display is emulated; screen size, work area and DPR are the real monitor's.
+  if (o.natural) l.push('screen', 'availScreen', 'devicePixelRatio');
+  else
   // availScreen / cross-site iframe screen are only unreachable when the virtual display could not be replaced (headful: the real monitor shows through)
   if (fp.screen && !o.nativeScreen) l.push('availScreen', 'crossSiteIframeScreen');
   // Patched engine (README, fingerprint-chromium): WebGL vendor/renderer spoofing is Linux-only, so on other OS profiles it is NOT applied.
-  if (scope === 'partial' && fp.platform !== 'Linux x86_64' && fp.gpu) l.push('webglMetadata');
+  if ((scope === 'partial' || scope === 'geo') && fp.platform !== 'Linux x86_64' && fp.gpu) l.push('webglMetadata');
   return l;
 }
 
@@ -172,10 +178,15 @@ export function emulationLimitations(fp: Partial<FullFingerprint>, scope: Emulat
  * device metrics (screen/viewport/DPR), window bounds, touch off. UA/client hints/platform/timezone/locale/languages/hardwareConcurrency
  * are NOT touched (the engine applies them; double-spoofing would create inconsistencies).
  */
-export type EmulationScope = 'full' | 'partial';
+export type EmulationScope = 'full' | 'partial' | 'geo';
+/**
+ * 'geo' = 'partial' minus everything geometric: ONLY geolocation (+permission). Used by patched engines in a headful 'natural' window,
+ * where the viewport/window must stay free (a metrics override would lock the viewport and break resizing).
+ * With `natural: true` the 'full' scope (stock engines) likewise skips device metrics, window bounds and the virtual display.
+ */
 
 /** Pure: the ordered list of CDP commands that make a stock browser report `fp`. Respects fp.modes === 'real'. */
-export function buildEmulationCommands(fp: FullFingerprint, scope: EmulationScope = 'full', o: { nativeScreen?: boolean } = {}): EmulationCommand[] {
+export function buildEmulationCommands(fp: FullFingerprint, scope: EmulationScope = 'full', o: { nativeScreen?: boolean; natural?: boolean } = {}): EmulationCommand[] {
   const cmds: EmulationCommand[] = [];
   const full = scope === 'full';
   const langs = fp.languages ?? [];
@@ -219,6 +230,7 @@ export function buildEmulationCommands(fp: FullFingerprint, scope: EmulationScop
   if (full && fp.hardwareConcurrency) {
     cmds.push({ method: 'Emulation.setHardwareConcurrencyOverride', params: { hardwareConcurrency: fp.hardwareConcurrency }, types: ALL_SESSIONS });
   }
+  if (scope === 'geo' || o.natural) return cmds; // natural window: no metrics override, no touch override (the real display/input stay)
   // Page-only: on an out-of-process iframe a metrics override would resize the frame.
   if (fp.screen && fp.viewport) {
     const metrics = { width: fp.viewport.width, height: fp.viewport.height, deviceScaleFactor: fp.devicePixelRatio ?? 1, mobile: false };
@@ -259,8 +271,10 @@ export interface EmulationClient {
 export interface EmulationTargetInfo { targetId?: string; type: string; url?: string; openerId?: string }
 
 export interface EmulationOptions {
-  /** 'full' (default) or 'partial' (patched engines; see EmulationScope). */
+  /** 'full' (default), 'partial' (patched engines) or 'geo' (patched engine, natural window); see EmulationScope. */
   scope?: EmulationScope;
+  /** Headful natural window: never replace the virtual display, never set device metrics or window bounds (the user may resize freely). */
+  natural?: boolean;
   /**
    * Called for every target (or the browser) whose emulation could not be applied. The target has already been closed/detached
    * (fail closed) by the time this runs. Use it to mark the profile degraded or stop it.
@@ -320,7 +334,8 @@ const GONE = /session with given id not found|no session with given id|target cl
  */
 export async function applyEmulation(client: EmulationClient, fp: FullFingerprint, opts: EmulationOptions = {}): Promise<EmulationHandle> {
   const scope = opts.scope ?? 'full';
-  const geo = screenGeometryFor(fp);
+  const natural = opts.natural === true || scope === 'geo';
+  const geo = natural ? null : screenGeometryFor(fp);
   const winBounds = geo?.window ?? null;
   // Headless: replace the virtual display itself (screen, DPR, work area) BEFORE any page paints, for every frame incl. cross-site iframes.
   let nativeScreen = false;
@@ -331,7 +346,7 @@ export async function applyEmulation(client: EmulationClient, fp: FullFingerprin
       if (primary) { await client.send('Emulation.updateScreen', updateScreenParams(geo, primary.id)); nativeScreen = true; }
     } catch { /* headful (or an engine without the headless screen API): CDP metrics override on page targets only */ }
   }
-  const cmds = buildEmulationCommands(fp, scope, { nativeScreen });
+  const cmds = buildEmulationCommands(fp, scope, { nativeScreen, natural });
   const windowFailures: string[] = [];
   const failures: string[] = [];
   const inflight = new Set<Promise<void>>();
@@ -466,7 +481,7 @@ export async function applyEmulation(client: EmulationClient, fp: FullFingerprin
 
   return {
     failures,
-    limitations: emulationLimitations(fp, scope, { nativeScreen }),
+    limitations: emulationLimitations(fp, scope, { nativeScreen, natural }),
     nativeScreen,
     windowFailures,
     get targetsConfigured() { return configured; },

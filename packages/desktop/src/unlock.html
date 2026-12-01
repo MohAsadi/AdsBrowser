@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<title>AdsBrowser</title>
+<link rel="stylesheet" href="unlock.css">
+</head>
+<body>
+<main>
+  <img src="icon.png" width="64" height="64" alt="">
+  <h1 id="title">AdsBrowser</h1>
+  <p id="lead" class="muted"></p>
+  <div id="banner" class="banner" hidden>No patched engine found: profiles launch with stock Chrome/Edge (no fingerprint spoofing).
+    <button id="choose-engine" type="button" class="link">Choose engine (chrome.exe)...</button></div>
+  <form id="form" autocomplete="off">
+    <label>Master password <input id="pw" type="password" autocomplete="off" spellcheck="false" autofocus></label>
+    <label id="pw2-row" hidden>Repeat master password <input id="pw2" type="password" autocomplete="off" spellcheck="false"></label>
+    <p id="warn" class="muted" hidden>This password encrypts your profile data on this PC and cannot be recovered. If you forget it, the data cannot be opened.</p>
+    <label class="check" id="remember-row"><input id="remember" type="checkbox"> Remember on this PC (Windows DPAPI)</label>
+    <p id="remember-off" class="muted" hidden>Secure storage is unavailable on this system, so the password cannot be remembered.</p>
+    <p id="err" class="err" role="alert" hidden></p>
+    <button id="go" type="submit">Unlock</button>
+    <button id="forget" type="button" class="link" hidden>Forget saved password</button>
+  </form>
+</main>
+<script src="unlock.js"></script>
+</body>
+</html>

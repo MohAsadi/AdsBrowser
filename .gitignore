@@ -7,3 +7,6 @@ tests/evidence/
 abx-data/
 *.png
 .env
+dist-desktop/
+packages/desktop/out/
+!packages/desktop/src/icon.png

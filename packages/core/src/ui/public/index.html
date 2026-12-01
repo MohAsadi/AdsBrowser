@@ -9,77 +9,102 @@
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
-  <header class="top">
-    <h1>ABX Profiles</h1>
-    <nav class="tabs" aria-label="View">
-      <button type="button" id="tab-profiles" class="tab" aria-pressed="true">Profiles</button>
-      <button type="button" id="tab-trash" class="tab" aria-pressed="false">Trash</button>
-      <button type="button" id="tab-history" class="tab" aria-pressed="false">History</button>
-      <button type="button" id="tab-templates" class="tab" aria-pressed="false">Templates</button>
-      <button type="button" id="tab-audit" class="tab" aria-pressed="false">Audit</button>
-    </nav>
-    <button type="button" id="btn-logout" class="ghost" hidden>Forget token</button>
-  </header>
+  <div class="shell" id="shell">
+    <aside class="sidebar" aria-label="Navigation">
+      <div class="brand"><span class="brand-mark" data-icon="logo"></span><span class="brand-name">ABX Profiles</span></div>
+      <nav class="nav" aria-label="Views">
+        <button type="button" id="tab-profiles" class="navbtn tab" aria-pressed="true"><span class="ico" data-icon="users"></span><span class="lbl">Profiles</span><span id="nav-count" class="count" hidden></span></button>
+        <button type="button" id="tab-trash" class="navbtn tab" aria-pressed="false"><span class="ico" data-icon="trash"></span><span class="lbl">Trash</span></button>
+        <button type="button" id="btn-proxies" class="navbtn"><span class="ico" data-icon="globe"></span><span class="lbl">Proxies</span></button>
+        <button type="button" id="btn-ext" class="navbtn"><span class="ico" data-icon="puzzle"></span><span class="lbl">Extensions</span></button>
+        <button type="button" id="tab-history" class="navbtn tab" aria-pressed="false"><span class="ico" data-icon="clock"></span><span class="lbl">History</span></button>
+        <button type="button" id="tab-templates" class="navbtn tab" aria-pressed="false"><span class="ico" data-icon="copy"></span><span class="lbl">Templates</span></button>
+        <button type="button" id="tab-audit" class="navbtn tab" aria-pressed="false"><span class="ico" data-icon="shield"></span><span class="lbl">Audit</span></button>
+      </nav>
+      <p class="navhead">Tools</p>
+      <nav class="nav" aria-label="Tools">
+        <button type="button" id="btn-import" class="navbtn"><span class="ico" data-icon="upload"></span><span class="lbl">Bulk import</span></button>
+        <button type="button" id="btn-statuses" class="navbtn"><span class="ico" data-icon="tag"></span><span class="lbl">Statuses</span></button>
+        <button type="button" id="btn-vault" class="navbtn"><span class="ico" data-icon="lock"></span><span class="lbl">Vault</span></button>
+        <button type="button" id="btn-sessions" class="navbtn"><span class="ico" data-icon="archive"></span><span class="lbl">Sessions</span></button>
+        <button type="button" id="btn-security" class="navbtn"><span class="ico" data-icon="shield"></span><span class="lbl">Security</span></button>
+        <button type="button" id="btn-settings" class="navbtn"><span class="ico" data-icon="gear"></span><span class="lbl">Settings</span></button>
+      </nav>
+      <div class="sidefoot"><button type="button" id="btn-logout" class="navbtn" hidden><span class="ico" data-icon="logout"></span><span class="lbl">Forget token</span></button></div>
+    </aside>
 
-  <div id="engine-warn" class="warn" role="alert" hidden>
-    <strong>Stock engine in use.</strong> Profiles run on a stock Chromium: fingerprints are only emulated through DevTools (consistency, not detection resistance), so sites can still tell profiles apart or detect automation. Use a patched engine if that matters.
-  </div>
+    <div class="content">
+      <header class="topbar" id="topbar" role="search">
+        <div class="search"><span class="ico" data-icon="search"></span><input id="q" type="search" placeholder="Search name, notes, tag" aria-label="Search profiles"></div>
+        <select id="f-group" aria-label="Group"><option value="">All groups</option></select>
+        <select id="f-tag" aria-label="Tag"><option value="">All tags</option></select>
+        <select id="f-sort" aria-label="Sort">
+          <option value="name">Sort: Name</option>
+          <option value="recent">Sort: Newest</option>
+          <option value="running">Sort: Running first</option>
+          <option value="group">Sort: Group</option>
+        </select>
+        <div class="seg" role="group" aria-label="View mode">
+          <button type="button" id="btn-view-grid" class="segbtn" aria-pressed="true" aria-label="Card view" title="Card view"><span class="ico" data-icon="grid"></span></button>
+          <button type="button" id="btn-view-list" class="segbtn" aria-pressed="false" aria-label="List view" title="List view"><span class="ico" data-icon="list"></span></button>
+        </div>
+        <button type="button" id="btn-refresh" class="iconbtn" aria-label="Refresh" title="Refresh"><span class="ico" data-icon="refresh"></span></button>
+        <button type="button" id="btn-quick" class="secondary" title="A temporary profile that is wiped when it stops">Temp profile</button>
+        <button type="button" id="btn-new" class="primary"><span class="ico" data-icon="plus"></span><span>Add profile</span></button>
+      </header>
 
-  <main id="main">
-    <section id="login" hidden>
-      <form id="login-form" autocomplete="off">
-        <h2>Session token</h2>
-        <p>Paste the session token printed when the UI server started (or open the printed URL).</p>
-        <label>Token <input id="token-input" type="password" required autocomplete="off" spellcheck="false"></label>
-        <button type="submit" class="primary">Connect</button>
-      </form>
-    </section>
-
-    <div id="msg" role="status" aria-live="polite"></div>
-
-    <section id="app" hidden>
-      <div class="toolbar" role="search">
-        <label>Search <input id="q" type="search" placeholder="name, notes, tag"></label>
-        <label>Group <select id="f-group"><option value="">All</option></select></label>
-        <label>Tag <select id="f-tag"><option value="">All</option></select></label>
-        <button type="button" id="btn-refresh">Refresh</button>
-        <button type="button" id="btn-new" class="primary">New profile</button>
-        <button type="button" id="btn-quick">Quick profile</button>
-        <button type="button" id="btn-proxies">Proxies...</button>
-        <button type="button" id="btn-import">Import...</button>
-        <button type="button" id="btn-statuses">Statuses...</button>
-        <button type="button" id="btn-ext">Extensions...</button>
-        <button type="button" id="btn-vault">Vault...</button>
-        <button type="button" id="btn-sessions">Sessions...</button>
-        <button type="button" id="btn-security">Security...</button>
-        <button type="button" id="btn-settings">Settings...</button>
+      <div id="engine-warn" class="warn" role="alert" hidden>
+        <strong>Stock engine in use.</strong> Profiles run on a stock Chromium: fingerprints are only emulated through DevTools (consistency, not detection resistance), so sites can still tell profiles apart or detect automation. Use a patched engine if that matters.
       </div>
 
-      <div class="bulk" id="bulk" hidden>
-        <span id="bulk-count"></span>
-        <button type="button" data-bulk="start">Start</button>
-        <button type="button" data-bulk="stop">Stop</button>
-        <button type="button" data-bulk="tag">Add tag...</button>
-        <button type="button" data-bulk="proxies">Assign proxies...</button>
-        <button type="button" data-bulk="trash" class="danger">Trash</button>
-        <button type="button" data-bulk="restore">Restore</button>
-        <button type="button" data-bulk="purge" class="danger">Purge</button>
-      </div>
+      <main id="main" tabindex="-1">
+        <section id="login" hidden>
+          <form id="login-form" autocomplete="off">
+            <h2>Session token</h2>
+            <p>Paste the session token printed when the UI server started (or open the printed URL).</p>
+            <label>Token <input id="token-input" type="password" required autocomplete="off" spellcheck="false"></label>
+            <button type="submit" class="primary">Connect</button>
+          </form>
+        </section>
 
-      <div class="tablewrap">
-        <table id="tbl">
-          <thead>
-            <tr>
-              <th scope="col"><input type="checkbox" id="sel-all" aria-label="Select all"></th>
-              <th scope="col">Name</th><th scope="col">Group</th><th scope="col">Label</th><th scope="col">Tags</th>
-              <th scope="col">Status</th><th scope="col">Proxy</th><th scope="col">OS</th><th scope="col">Actions</th>
-            </tr>
-          </thead>
-          <tbody id="rows"></tbody>
-        </table>
-        <p id="empty" hidden>No profiles.</p>
-      </div>
-    </section>
+        <div id="msg" class="sr-only" role="status" aria-live="polite"></div>
+
+        <section id="app" hidden>
+          <div class="bulk" id="bulk" hidden>
+            <span id="bulk-count"></span>
+            <button type="button" data-bulk="start">Start</button>
+            <button type="button" data-bulk="stop">Stop</button>
+            <button type="button" data-bulk="tag">Add tag...</button>
+            <button type="button" data-bulk="proxies">Assign proxies...</button>
+            <button type="button" data-bulk="trash" class="danger">Trash</button>
+            <button type="button" data-bulk="restore">Restore</button>
+            <button type="button" data-bulk="purge" class="danger">Purge</button>
+          </div>
+
+          <div class="selbar"><label class="inline"><input type="checkbox" id="sel-all" aria-label="Select all"> <span>Select all</span></label><span id="count-label" class="hint"></span></div>
+
+          <div id="cards" class="grid" aria-label="Profiles"></div>
+
+          <div class="tablewrap" id="listwrap" hidden>
+            <table id="tbl">
+              <thead>
+                <tr>
+                  <th scope="col"><span class="sr-only">Select</span></th>
+                  <th scope="col">Name</th><th scope="col">Hardware</th><th scope="col">Proxy</th><th scope="col">Tags</th>
+                  <th scope="col">Status</th><th scope="col">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="rows"></tbody>
+            </table>
+          </div>
+
+          <div id="empty" class="empty" hidden>
+            <div id="empty-art" class="empty-art" aria-hidden="true"></div>
+            <h2 id="empty-title">No profiles yet</h2>
+            <p id="empty-text" class="hint">Each profile is its own browser identity with a coherent hardware fingerprint, its own proxy and its own data.</p>
+            <button type="button" id="btn-empty-create" class="primary big">Create your first profile</button>
+          </div>
+        </section>
 
     <section id="view-history" hidden>
       <div class="toolbar">
@@ -120,7 +145,58 @@
       <p id="a-chain" role="status"></p>
       <div class="tablewrap" id="a-table"></div>
     </section>
-  </main>
+      </main>
+      <footer class="statusbar" id="statusbar" role="contentinfo">
+        <span id="sb-engine">Engine: ...</span>
+        <span id="sb-running">0 running</span>
+        <span id="sb-conn" class="hint"></span>
+      </footer>
+    </div>
+  </div>
+
+  <div id="toasts" class="toasts" role="region" aria-label="Notifications" aria-live="polite"></div>
+
+  <dialog id="dlg-create" aria-labelledby="cr-title">
+    <form id="cr-form" method="dialog" autocomplete="off">
+      <h2 id="cr-title">Add profile</h2>
+      <div class="cr-head">
+        <div id="cr-avatar" class="avatar big" aria-hidden="true"></div>
+        <label class="grow">Name <input id="cr-name" required maxlength="200" autocomplete="off" placeholder="e.g. Shop account 1"></label>
+      </div>
+      <fieldset class="swatches-box">
+        <legend>Color</legend>
+        <div id="cr-swatches" class="swatches" role="radiogroup" aria-label="Profile color"></div>
+      </fieldset>
+      <label>Hardware preset <select id="cr-preset"></select></label>
+      <p id="cr-preset-hint" class="hint"></p>
+      <label>Proxy (optional)
+        <div class="row nowrap">
+          <input id="cr-proxy" class="grow" spellcheck="false" autocomplete="off" placeholder="host:port, host:port:user:pass, user:pass@host:port, socks5://user:pass@host:port">
+          <button type="button" id="cr-proxy-test">Test proxy</button>
+        </div>
+      </label>
+      <p id="cr-proxy-result" class="hint" role="status"></p>
+      <fieldset class="seg-field">
+        <legend>Window mode</legend>
+        <label class="inline"><input type="radio" name="cr-wm" id="cr-wm-natural" value="natural" checked> <span><strong>Natural window</strong> - normal, resizable browsing</span></label>
+        <label class="inline"><input type="radio" name="cr-wm" id="cr-wm-emulated" value="emulated"> <span><strong>Emulated screen</strong> - fixed to the preset's screen size</span></label>
+      </fieldset>
+      <details id="cr-more">
+        <summary>More options</summary>
+        <div class="more">
+          <label>Notes <textarea id="cr-notes" rows="2"></textarea></label>
+          <label>Tags (comma separated) <input id="cr-tags"></label>
+          <label>Group <input id="cr-group" maxlength="100"></label>
+        </div>
+      </details>
+      <p id="cr-err" class="err" role="alert"></p>
+      <div class="actions">
+        <button type="button" id="cr-cancel">Cancel</button>
+        <button type="submit" id="cr-create">Create</button>
+        <button type="button" id="cr-launch" class="primary">Create &amp; launch</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="dlg" aria-labelledby="dlg-title">
     <form id="pform" method="dialog" autocomplete="off">
@@ -128,6 +204,10 @@
       <label>Name <input id="p-name" required maxlength="200"></label>
       <label>OS
         <select id="p-os"><option value="windows">Windows</option><option value="macos">macOS</option><option value="linux">Linux</option></select>
+      </label>
+      <label>Color <input id="p-color" type="color" value="#3b82f6"></label>
+      <label>Window mode
+        <select id="p-wm"><option value="natural">Natural window (resizable)</option><option value="emulated">Emulated screen</option></select>
       </label>
       <label>Group <input id="p-group" maxlength="100"></label>
       <label>Label (status) <select id="p-status"><option value="">(none)</option></select></label>

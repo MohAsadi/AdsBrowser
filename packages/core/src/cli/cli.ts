@@ -22,9 +22,10 @@ const HELP = [
   '',
   'Commands:',
   '  status',
+  '  presets                              (hardware presets: id, label, GPU, screen, cores; one default per OS family)',
   '  profiles list [--trash]',
   '  profiles get <id>',
-  '  profiles create --name N [--os windows|macos|linux] [--seed N] [--tags a,b] [--notes T] [--group G]',
+  '  profiles create --name N [--preset ID | --os windows|macos|linux] [--seed N] [--color #rrggbb] [--window-mode natural|emulated] [--tags a,b] [--notes T] [--group G]',
   '                  [--status S] [--start-pages u1,u2] [--extensions id1,id2]',
   '  profiles update <id> [--name N] [--tags a,b] [--notes T] [--group G] [--status S|none] [--start-pages ..] [--extensions ..]',
   '  profiles import --file F | --xlsx F.xlsx [--sheet NAME] [--map name=0,proxy=Proxy] [--delimiter ,] [--default-name N] [--dry-run]',
@@ -211,18 +212,27 @@ export async function runCli(argv: string[], ctx: CliEnv = {}): Promise<number> 
 
     if (cmd === 'status') {
       emit(await client.status(), (d) => `ok=${d.ok} engine=${d.engine} running=${d.running}${d.kdf ? ` kdf=${d.kdf}` : ''}`);
+    } else if (cmd === 'presets') {
+      emit(await client.listPresets(), (d) => d.map((p: any) => `${p.default ? '*' : ' '} ${p.id}\t${p.label}\t${p.screen.width}x${p.screen.height}@${p.dpr}\t${p.cores} cores${p.laptop ? '\tlaptop' : ''}`).join('\n') || '(no presets)');
     } else if (cmd === 'profiles') {
       switch (sub) {
         case 'list': emit(await client.listProfiles({ trash: flags.trash === true }), (d) => d.map(line).join('\n') || '(no profiles)'); break;
         case 'get': emit(await client.getProfile(need(2)), (d) => JSON.stringify(d, null, 2)); break;
         case 'create': {
           const name = str(flags, 'name'); if (!name) throw new UsageError('--name is required');
-          const os = str(flags, 'os') ?? 'windows';
+          const preset = str(flags, 'preset');
+          const osFlag = str(flags, 'os');
+          const os = osFlag ?? 'windows';
           if (!['windows', 'macos', 'linux'].includes(os)) throw new UsageError('--os must be windows|macos|linux');
           const seedS = str(flags, 'seed');
           const seed = seedS !== undefined ? Number(seedS) : Math.floor(Math.random() * 2 ** 31);
           if (!Number.isFinite(seed)) throw new UsageError('--seed must be a number');
-          const body: Record<string, unknown> = { name, fingerprint: { seed, os } };
+          // With --preset the server derives the OS (and a random seed) from the preset unless --os/--seed are given.
+          const body: Record<string, unknown> = { name, fingerprint: preset
+            ? { preset, ...(osFlag !== undefined ? { os } : {}), ...(seedS !== undefined ? { seed } : {}) }
+            : { seed, os } };
+          const color = str(flags, 'color'); if (color !== undefined) body.color = color;
+          const wm = str(flags, 'window-mode'); if (wm !== undefined) body.windowMode = wm;
           const tags = str(flags, 'tags'); if (tags !== undefined) body.tags = csv(tags);
           const notes = str(flags, 'notes'); if (notes !== undefined) body.notes = notes;
           const group = str(flags, 'group'); if (group !== undefined) body.group = group;
@@ -238,6 +248,8 @@ export async function runCli(argv: string[], ctx: CliEnv = {}): Promise<number> 
           const tags = str(flags, 'tags'); if (tags !== undefined) patch.tags = csv(tags);
           const notes = str(flags, 'notes'); if (notes !== undefined) patch.notes = notes;
           const group = str(flags, 'group'); if (group !== undefined) patch.group = group;
+          const color = str(flags, 'color'); if (color !== undefined) patch.color = color === 'none' ? null : color;
+          const wm = str(flags, 'window-mode'); if (wm !== undefined) patch.windowMode = wm;
           const status = str(flags, 'status'); if (status !== undefined) patch.status = status === 'none' ? null : status;
           const sp = str(flags, 'start-pages'); if (sp !== undefined) patch.startPages = csv(sp);
           const ex = str(flags, 'extensions'); if (ex !== undefined) patch.extensions = csv(ex);

@@ -169,3 +169,53 @@ export function presetFonts(p: HardwarePreset): { base: string[]; optional: stri
 export function presetDprs(p: HardwarePreset): number[] {
   return [...new Set(p.screens.map((s) => s.dpr))];
 }
+
+// ---------- public catalogue (GET /v1/presets, `abx presets`, MCP list_presets) ----------
+
+export type PresetFamily = 'windows' | 'macos' | 'linux';
+
+/** One default preset per OS family; the Windows one is the global default (a cohesive Windows 11 + NVIDIA desktop). */
+export const DEFAULT_PRESET_IDS: Readonly<Record<PresetFamily, string>> = Object.freeze({
+  windows: 'Win11_Nvidia_RTX3060',
+  macos: 'MacOS_M1_AppleGPU',
+  linux: 'Linux_Intel_Mesa',
+});
+export const DEFAULT_PRESET_ID = DEFAULT_PRESET_IDS.windows;
+
+export function defaultPresetFor(os: OS): HardwarePreset { return PRESETS[DEFAULT_PRESET_IDS[os]]!; }
+
+/** Marketing GPU name from the ANGLE renderer string (e.g. "NVIDIA GeForce RTX 3060"), without ids, driver or API details. */
+export function gpuMarketingName(renderer: string): string {
+  return (renderer.split(/, OpenGL| Direct3D11|, Unspecified/)[0] ?? renderer)
+    .replace(/^ANGLE \((?:[^,]*), /, '')
+    .replace(/^ANGLE Metal Renderer: /, '')
+    .replace(/^Mesa /, '')
+    .replace(/\((?:R|TM)\)/g, '')
+    .replace(/\s*\([^)]*\)/g, '')
+    .replace(/\/PCIe\/SSE2/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export interface PresetInfo {
+  id: string; label: string; os: OS; family: PresetFamily; gpu: string;
+  screen: { width: number; height: number }; dpr: number; cores: number; memoryGb: number; laptop: boolean; default: boolean;
+}
+
+/** Human label such as "Windows 11 · NVIDIA RTX 3060" (the GPU without the "GeForce" brand line, as people write it). */
+export function presetLabel(p: HardwarePreset): string {
+  const os = p.os === 'windows' ? (p.platformVersions[0] === '10.0.0' ? 'Windows 10' : 'Windows 11') : p.os === 'macos' ? 'macOS' : 'Linux';
+  return `${os} · ${gpuMarketingName(p.gpu.renderer).replace(' GeForce ', ' ')}`;
+}
+
+/** Display catalogue: the typical (first) screen of each preset and the median core count; the generator still varies these per seed. */
+export function describePresets(): PresetInfo[] {
+  return LIST.map((p) => {
+    const s = p.screens[0]!;
+    return {
+      id: p.id, label: presetLabel(p), os: p.os, family: p.os, gpu: gpuMarketingName(p.gpu.renderer),
+      screen: { width: s.width, height: s.height }, dpr: s.dpr, cores: p.cores[Math.floor(p.cores.length / 2)]!, memoryGb: p.memory[0] ?? 8,
+      laptop: p.formFactor === 'laptop', default: DEFAULT_PRESET_IDS[p.os] === p.id,
+    };
+  });
+}
