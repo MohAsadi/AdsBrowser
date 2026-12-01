@@ -31,4 +31,10 @@ export const C = {
 
 /** Surfaces whose engine spoofing is switched OFF (diagnostics, ABX_DISABLE_SPOOFING=canvas,...): results for them are real hardware. */
 export const DISABLED_SPOOFING = (process.env.ABX_DISABLE_SPOOFING ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+/**
+ * The server auto-disables canvas spoofing for the known-bad engine build (main.ts: fingerprint-chromium 150.0.7871.186 hangs pages
+ * on canvas text readback) unless ABX_ENGINE_KNOWN_ISSUES=0. Mirror that here so canvas results are reported as hardware, not spoof.
+ */
+const KNOWN_BAD_CANVAS_BUILD = /150.0.7871.186/.test(process.env.ABX_ENGINE_PATH ?? '') && process.env.ABX_ENGINE_KNOWN_ISSUES !== '0' && process.env.ABX_ENGINE !== 'stock';
+if (KNOWN_BAD_CANVAS_BUILD && !DISABLED_SPOOFING.includes('canvas')) DISABLED_SPOOFING.push('canvas');
 export const CANVAS_SPOOF_OFF = DISABLED_SPOOFING.includes('canvas');
