@@ -370,9 +370,11 @@ describe('launcher: kill-switch monitor', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const { adapter } = fakeEngine();
     let mode: 'ok' | 'fail' | 'flaky' = 'ok';
-    let n = 0;
+    // flaky = strictly alternating ok/fail from the moment the mode is set (a toggle, not a global call counter),
+    // so it can never produce 3 failures in a row regardless of timer jitter under load.
+    let flip = false;
     const { store, launcher, a } = mk(adapter, {
-      killSwitch: { intervalMs: 60, threshold: 3, probe: async () => { n++; if (mode === 'fail' || (mode === 'flaky' && n % 2 === 0)) throw new Error('upstream dead'); } },
+      killSwitch: { intervalMs: 60, threshold: 3, probe: async () => { if (mode === 'flaky') { flip = !flip; if (flip) throw new Error('upstream dead'); return; } if (mode === 'fail') throw new Error('upstream dead'); } },
     });
     const p = store.create({ ...sample, proxy: proxyCfg });
     await launcher.start(p.id, { headless: true });
