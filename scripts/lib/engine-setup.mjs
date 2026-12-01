@@ -32,7 +32,7 @@ export const PINNED_RELEASES = {
     sha256: 'ab409667ca7ec3d67a060f1ffea8bd3a450b71ed54d17b361024986e7edd0996',
   },
 };
-export const DEFAULT_TAG = '150.0.7871.186';
+export const DEFAULT_TAG = '148.0.7778.215'; // 150.0.7871.186 hangs pages on canvas text readback with --fingerprint (see README)
 
 export class SetupError extends Error {}
 
