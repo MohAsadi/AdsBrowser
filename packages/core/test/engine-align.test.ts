@@ -39,6 +39,8 @@ describe('FingerprintChromiumAdapter flags (golden)', () => {
       '--no-first-run', '--no-default-browser-check',
       `--fingerprint-platform-version=${fp.clientHints.platformVersion}`,
       '--timezone=Europe/Berlin', '--lang=de-DE', '--accept-lang=de-DE,de', '--fingerprint-hardware-concurrency=8',
+      // headful geometry: real window bounds (clamped to the screen) + real scale factor
+      '--window-size=1920,1036', '--window-position=0,14', '--force-device-scale-factor=1.25',
       'about:blank',
     ]);
   });
@@ -51,6 +53,8 @@ describe('FingerprintChromiumAdapter flags (golden)', () => {
       '--no-first-run', '--no-default-browser-check',
       `--fingerprint-platform-version=${fp.clientHints.platformVersion}`,
       '--timezone=Europe/Berlin', '--lang=de-DE', '--accept-lang=de-DE,de', '--fingerprint-hardware-concurrency=8',
+      // headless geometry: window = viewport + the window's non-client area; virtual display = PHYSICAL px (css x DPR) incl. the taskbar work area
+      '--window-size=1938,1079', '--window-position=0,0', '--screen-info={2400x1350 devicePixelRatio=1.25 colorDepth=24 workAreaBottom=50}',
       '--headless=new', '--proxy-server=http://127.0.0.1:8080', '--disable-non-proxied-udp',
       'about:blank',
     ]);
@@ -191,7 +195,9 @@ class PartialStock extends StockChromiumAdapter {
     } as any);
     const info = await launcher.start(p.id, { headless: true });
     const want = generateFingerprint({ seed: 77, os: 'windows' });
-    expect(info.emulationLimitations).toEqual(expect.arrayContaining(['deviceMemory', 'availScreen', 'webglMetadata']));
+    // headless: the virtual display is replaced natively, so availScreen / cross-site iframe screen are NOT limitations any more
+    expect(info.emulationLimitations).toEqual(expect.arrayContaining(['deviceMemory', 'webglMetadata']));
+    expect(info.emulationLimitations).not.toContain('availScreen');
     const h = await openPage(info.wsEndpoint);
     try {
       await goto(h.page, web.origin + '/');

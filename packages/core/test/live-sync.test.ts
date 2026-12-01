@@ -76,7 +76,7 @@ d('live: synchronizer + window tiling', () => {
 
     // scroll
     await ev(master.page, 'window.scrollTo(0, 777)');
-    for (const h of [f1, f2]) await until('follower scrolled', async () => (await ev<number>(h.page, 'scrollY')) === 777);
+    for (const h of [f1, f2]) await until('follower scrolled', async () => Math.abs((await ev<number>(h.page, 'scrollY')) - 777) < 1); // fractional at DPR 1.25 (real Chrome snaps scroll to physical px)
 
     // navigation, then capture must keep working on the NEW page (script re-injected on new document)
     await master.page.send('Page.navigate', { url: web.origin + '/two' });

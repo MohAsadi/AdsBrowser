@@ -56,8 +56,8 @@ d('live: emulation through the API (stock engine)', () => {
       expect(p1, 'start page present').toBeTruthy();
       const o1 = await evalStable(p1!);
       check(o1);
-      // CDP device-metrics emulation cannot set screen.availWidth/availHeight separately: they equal screen.width/height (documented limitation).
-      expect([o1.dpr, o1.iw, o1.ih, o1.aw, o1.ah]).toEqual([1.5, 1880, 960, 1920, 1080]);
+      // headless: the virtual display itself carries the profile's availScreen (1920x1040: a taskbar exists). Headful cannot do this (avail = screen).
+      expect([o1.dpr, o1.iw, o1.ih, o1.aw, o1.ah]).toEqual([1.5, 1880, 960, 1920, 1040]);
       // 2) a brand-new tab created by the driver
       const p2 = await ctx.newPage();
       await p2.goto(`${A.origin}/new`);
@@ -71,10 +71,10 @@ d('live: emulation through the API (stock engine)', () => {
       const fr = p2.frames().find((f) => f.url().includes(`localhost:${B.port}`));
       expect(fr, 'cross-site iframe frame').toBeTruthy();
       const cross = await fr!.evaluate(() => ({ lang: navigator.language, langs: [...navigator.languages], tz: Intl.DateTimeFormat().resolvedOptions().timeZone, sw: screen.width, sh: screen.height }));
-      // KNOWN LIMITATION (documented in README): a cross-site iframe (separate process) reports the REAL screen size;
-      // tz/lang ARE emulated there. A page can compare window.screen with the iframe's screen.
+      // headless: the virtual display is replaced natively (--screen-info + Emulation.updateScreen), so even a cross-site (separate process)
+      // iframe reports the profile screen. (Headful: the real monitor shows through there; see test/live-geometry.test.ts.)
       expect(cross.tz).toBe(tz); expect(cross.langs).toEqual(['fr-CA', 'fr']); expect(cross.lang).toBe('fr-CA');
-      console.log('INFO cross-site iframe screen (not emulated):', cross.sw, cross.sh);
+      expect([cross.sw, cross.sh]).toEqual([1920, 1080]);
       // 4) dedicated worker
       const w = await p2.evaluate(`new Promise((res) => { const w = new Worker(URL.createObjectURL(new Blob(['postMessage({lang:navigator.language,langs:[...navigator.languages],tz:Intl.DateTimeFormat().resolvedOptions().timeZone})'], {type:'text/javascript'}))); w.onmessage = (e) => res(e.data); setTimeout(() => res('TIMEOUT'), 8000); })`) as any;
       expect(w.tz).toBe(tz); expect(w.langs).toEqual(['fr-CA', 'fr']);

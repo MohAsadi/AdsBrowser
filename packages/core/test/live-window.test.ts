@@ -36,6 +36,9 @@ const GEOM = `JSON.stringify({ i: [innerWidth, innerHeight], o: [outerWidth, out
   mq: matchMedia('(width:' + innerWidth + 'px) and (height:' + innerHeight + 'px)').matches,
   mqs: matchMedia('(device-width:' + screen.width + 'px)').matches, vv: [visualViewport.width, visualViewport.height] })`;
 
+/** Allowed overshoot of the outer window beyond the screen (headless non-client width; 16-18 px on Windows). */
+const SLACK = 24;
+
 function check(g: any, vp: { width: number; height: number }, sc: { width: number; height: number }) {
   // headful on a scaled display (Windows 125%) rounds the emulated viewport by <= 1 css px
   expect(Math.abs(g.i[0] - vp.width)).toBeLessThanOrEqual(1);
@@ -43,11 +46,13 @@ function check(g: any, vp: { width: number; height: number }, sc: { width: numbe
   expect(g.o[0]).toBeGreaterThanOrEqual(g.i[0]);
   expect(g.o[1]).toBeGreaterThanOrEqual(g.i[1]);
   expect(g.sc).toEqual([sc.width, sc.height]);
-  expect(g.sc[0]).toBeGreaterThanOrEqual(g.o[0]);
-  expect(g.sc[1]).toBeGreaterThanOrEqual(g.o[1]);
+  // headless: the window is viewport + the engine's non-client area so the natural layout viewport IS the profile viewport at first paint;
+  // like a maximised real Windows Chrome (outerWidth = screen + 16) the outer window may exceed the screen by that non-client width.
+  expect(g.sc[0] + SLACK).toBeGreaterThanOrEqual(g.o[0]);
+  expect(g.sc[1] + SLACK).toBeGreaterThanOrEqual(g.o[1]);
   expect(g.pos[0]).toBeGreaterThanOrEqual(0);
   expect(g.pos[1]).toBeGreaterThanOrEqual(0);
-  expect(g.pos[0] + g.o[0]).toBeLessThanOrEqual(g.sc[0]);
+  expect(g.pos[0] + g.o[0]).toBeLessThanOrEqual(g.sc[0] + SLACK);
   expect(g.mq || Math.abs(g.vv[1] - g.i[1]) < 1).toBe(true); // fractional visual viewport on scaled displays
   expect(g.mqs).toBe(true);
   expect(Math.abs(g.vv[0] - g.i[0])).toBeLessThan(1);
@@ -78,7 +83,7 @@ for (const headless of browserBin ? (process.env['ABX_LIVE_HEADFUL'] === '1' ? [
       const w = (await h.client.send('Browser.getWindowForTarget', { targetId: (h.page as any).targetId })).bounds;
       expect(w.width).toBeGreaterThanOrEqual(fp.viewport.width);
       expect(w.height).toBeGreaterThanOrEqual(fp.viewport.height);
-      expect(w.width).toBeLessThanOrEqual(fp.screen.width);
+      expect(w.width).toBeLessThanOrEqual(fp.screen.width + SLACK);
       expect(w.left).toBeGreaterThanOrEqual(0); expect(w.top).toBeGreaterThanOrEqual(0);
       const read = async () => JSON.parse(await ev<string>(h.page, GEOM));
       const g = await until('window sized', async () => { const x = await read(); return x.o[0] > 0 ? x : undefined; }, headless ? 15000 : 6000).catch(() => undefined);
@@ -99,12 +104,13 @@ for (const headless of browserBin ? (process.env['ABX_LIVE_HEADFUL'] === '1' ? [
       console.log('POPUP', JSON.stringify(g));
       expect(g.o[0]).toBeGreaterThanOrEqual(g.i[0]);
       expect(g.o[1]).toBeGreaterThanOrEqual(g.i[1]);
-      expect(g.sc[0]).toBeGreaterThanOrEqual(g.o[0]);
+      expect(g.sc[0] + SLACK).toBeGreaterThanOrEqual(g.o[0]);
       await sess.detach?.().catch?.(() => undefined);
     });
 
     it('RunningInfo reports what is NOT applied', () => {
-      expect(info.emulationLimitations).toEqual(expect.arrayContaining(['deviceMemory', 'availScreen']));
+      // headless (this test): the virtual display is native, so availScreen is applied; only deviceMemory is not. (Headful keeps 'availScreen'.)
+      expect(info.emulationLimitations).toEqual(headless ? ['deviceMemory'] : expect.arrayContaining(['deviceMemory', 'availScreen']));
     });
   });
 }

@@ -11,7 +11,8 @@ import type { FullFingerprint } from '../fingerprint/types.js';
  *
  * WHAT THIS IS NOT. This is CONSISTENCY emulation, not detection resistance. It does NOT cover and must not be sold as:
  *   canvas / WebGL / audio / ClientRects noise, WebGL vendor+renderer (UNMASKED_*), installed fonts, deviceMemory,
- *   speech voices, media devices, battery, screen.availWidth/availHeight (screen is not applied to cross-site iframes), TLS/JA3/HTTP2
+ *   speech voices, media devices, battery, HEADFUL screen.availWidth/availHeight and the cross-site-iframe screen (headless replaces the
+ *   virtual display natively: --screen-info + Emulation.updateScreen, so there both ARE emulated; headful shows the real monitor), TLS/JA3/HTTP2
  *   fingerprints, `navigator.webdriver`-style automation tells, or Chrome's real version (the emulated UA major is
  *   cosmetic: real engine behaviour/feature set still identifies the true build). The CDP connection must stay open for the
  *   browser's lifetime: overrides are per-session and vanish when the session detaches.
@@ -25,6 +26,8 @@ export interface EmulationCommand {
   params: Record<string, unknown>;
   /** Target types this command is sent to and where failure is a real failure. */
   types: EmulationTargetType[];
+  /** Sent instead when `method` is rejected (e.g. a deprecated command an engine dropped); only its failure is a failure. */
+  fallback?: { method: string; params: Record<string, unknown> };
 }
 
 const ALL_SESSIONS: EmulationTargetType[] = ['page', 'iframe', 'worker', 'service_worker', 'shared_worker'];
@@ -37,19 +40,115 @@ const WINDOW_CHROME: Record<string, { w: number; h: number }> = {
   'Linux x86_64': { w: 0, h: 74 },
 };
 
+/** Default OS "taskbar/menu bar" reserved from the screen when a profile carries no availScreen (matches presets.ts osChrome). */
+const DEFAULT_OS_CHROME: Record<string, number> = { Win32: 40, MacIntel: 25, 'Linux x86_64': 28 };
+
+export interface ScreenGeometry {
+  /** Emulated screen in CSS px, its DPR, and the available area (screen minus taskbar/menu bar) in CSS px. */
+  screen: { width: number; height: number };
+  avail: { width: number; height: number };
+  dpr: number;
+  /** Reserved screen edges in CSS px: Windows taskbar at the bottom, macOS/Linux menu/top bar at the top. */
+  insets: { top: number; left: number; bottom: number; right: number };
+  /** Outer window bounds (CSS px) and the inner viewport. */
+  window: { left: number; top: number; width: number; height: number };
+  viewport: { width: number; height: number };
+}
+
+/**
+ * Pure: everything about the emulated display that has to agree between the launch flags, the headless screen
+ * (`Emulation.updateScreen`) and the per-page metrics override: screen, available area (never equal to the screen: a taskbar
+ * or menu bar is reserved, as on every real desktop), DPR, outer window bounds (>= viewport, inside the available area where
+ * it can be) and viewport. Null when the profile has no screen/viewport.
+ */
+export function screenGeometryFor(fp: Pick<FullFingerprint, 'screen' | 'viewport' | 'platform'> & Partial<Pick<FullFingerprint, 'availScreen' | 'devicePixelRatio'>>): ScreenGeometry | null {
+  if (!fp.screen || !fp.viewport) return null;
+  const { screen, viewport } = fp;
+  const reserved = DEFAULT_OS_CHROME[fp.platform] ?? 30;
+  const availW = Math.min(screen.width, fp.availScreen?.width ?? screen.width);
+  let availH = Math.min(screen.height, fp.availScreen?.height ?? screen.height - reserved);
+  if (availH >= screen.height && screen.height > reserved * 4) availH = screen.height - reserved; // availScreen == screen would be a tell
+  const dh = screen.height - availH, dw = screen.width - availW;
+  const insets = fp.platform === 'Win32' ? { top: 0, left: 0, bottom: dh, right: dw } : { top: dh, left: 0, bottom: 0, right: dw };
+  const chrome = WINDOW_CHROME[fp.platform] ?? { w: 0, h: 80 };
+  const width = Math.max(viewport.width, Math.min(availW, viewport.width + chrome.w));
+  const height = Math.max(viewport.height, Math.min(availH, viewport.height + chrome.h));
+  const left = Math.max(insets.left, Math.floor((screen.width - width) / 2));
+  const top = Math.max(insets.top, Math.floor((screen.height - height) / 3));
+  return {
+    screen: { width: screen.width, height: screen.height }, avail: { width: availW, height: availH }, dpr: fp.devicePixelRatio ?? 1,
+    insets, window: { left, top, width, height }, viewport: { width: viewport.width, height: viewport.height },
+  };
+}
+
 /**
  * Pure: the real OS-window bounds that make `window.outerWidth/outerHeight/screenX/screenY` coherent with the emulated
- * viewport (outer = viewport + plausible chrome, never above the emulated screen unless the viewport itself needs it, so
+ * viewport (outer = viewport + plausible chrome, never above the emulated available area unless the viewport itself needs it, so
  * outer >= inner always holds). Null when the profile has no screen/viewport.
  */
-export function windowBoundsFor(fp: Pick<FullFingerprint, 'screen' | 'viewport' | 'platform'>): { left: number; top: number; width: number; height: number } | null {
-  if (!fp.screen || !fp.viewport) return null;
-  const chrome = WINDOW_CHROME[fp.platform] ?? { w: 0, h: 80 };
-  const width = Math.max(fp.viewport.width, Math.min(fp.screen.width, fp.viewport.width + chrome.w));
-  const height = Math.max(fp.viewport.height, Math.min(fp.screen.height, fp.viewport.height + chrome.h));
-  const left = Math.max(0, Math.floor((fp.screen.width - width) / 2));
-  const top = Math.max(0, Math.floor((fp.screen.height - height) / 3));
-  return { left, top, width, height };
+export function windowBoundsFor(fp: Pick<FullFingerprint, 'screen' | 'viewport' | 'platform'> & Partial<Pick<FullFingerprint, 'availScreen' | 'devicePixelRatio'>>): { left: number; top: number; width: number; height: number } | null {
+  return screenGeometryFor(fp)?.window ?? null;
+}
+
+/**
+ * Fixed non-client area of a headless=new window (CSS px): outer window size minus the page's layout viewport. Engine dependent
+ * (measured: fingerprint-chromium/Chromium 150: 18x130, stock Chrome 158: 18x96), so it is only the launch-time GUESS; the emulation
+ * layer measures the real value on the first page and corrects the window (see applyEmulation).
+ */
+export const HEADLESS_CHROME_GUESS = { w: 18, h: 130 };
+
+/**
+ * Pure: window bounds for a headless profile whose virtual display is native. Here the window is sized so that the page's NATURAL
+ * layout viewport equals the profile viewport (outer = viewport + the window's non-client area): every target (new tab, popup, iframe)
+ * is born with the right media-query/innerWidth values, no size command racing the first paint. The outer window may therefore
+ * exceed the screen by the non-client width (a maximised real Windows Chrome does too: outerWidth = screen + 16).
+ */
+export function nativeWindowBounds(g: ScreenGeometry, chrome: { w: number; h: number } = HEADLESS_CHROME_GUESS): { left: number; top: number; width: number; height: number } {
+  const width = g.viewport.width + chrome.w, height = g.viewport.height + chrome.h;
+  return {
+    left: Math.max(0, Math.floor((g.screen.width - width) / 2)),
+    top: Math.max(g.insets.top, Math.min(Math.floor((g.screen.height - height) / 3), g.screen.height - height)),
+    width, height,
+  };
+}
+
+/**
+ * Chrome launch flags that make the REAL browser geometry match the profile from the very first frame, so nothing depends on
+ * post-launch CDP timing:
+ *  - headless: `--screen-info={WxH devicePixelRatio=D colorDepth=C workAreaLeft/Top/Right/Bottom=N}` - the virtual display
+ *    (W,H and the work-area insets are PHYSICAL px = css * DPR; verified live on Chrome 150 and 158 headless=new). window.screen
+ *    (incl. availWidth/availHeight, so a taskbar exists), device-width/height media queries and EVERY frame (cross-site iframes
+ *    included) report it. Do NOT combine it with `--force-device-scale-factor` (the screen is then divided by the DPR twice).
+ *    `--window-size/--window-position`: viewport + the window's non-client area (see nativeWindowBounds).
+ *  - headful: `--window-size/--window-position` (outer bounds, clamped to the screen) and `--force-device-scale-factor=D`; the real
+ *    display cannot be replaced, the CDP layer emulates the screen on page targets only.
+ * Empty when the profile has no screen/viewport.
+ */
+export function geometryLaunchArgs(fp: Partial<Pick<FullFingerprint, 'screen' | 'viewport' | 'platform' | 'availScreen' | 'devicePixelRatio' | 'colorDepth'>>, headless: boolean | undefined): string[] {
+  if (!fp.screen || !fp.viewport || !fp.platform) return [];
+  const g = screenGeometryFor(fp as Pick<FullFingerprint, 'screen' | 'viewport' | 'platform'>);
+  if (!g) return [];
+  if (headless) {
+    const w = nativeWindowBounds(g);
+    const phys = (css: number) => Math.round(css * g.dpr);
+    const insets = (['Left', 'Top', 'Right', 'Bottom'] as const).filter((k) => g.insets[k.toLowerCase() as 'left']).map((k) => ` workArea${k}=${phys(g.insets[k.toLowerCase() as 'left'])}`).join('');
+    return [
+      `--window-size=${w.width},${w.height}`, `--window-position=${w.left},${w.top}`,
+      `--screen-info={${phys(g.screen.width)}x${phys(g.screen.height)} devicePixelRatio=${g.dpr}${fp.colorDepth ? ` colorDepth=${fp.colorDepth}` : ''}${insets}}`,
+    ];
+  }
+  const args = [`--window-size=${g.window.width},${g.window.height}`, `--window-position=${g.window.left},${g.window.top}`];
+  args.push(`--force-device-scale-factor=${g.dpr}`); // also for 1: the real display may be scaled (e.g. 125%)
+  return args;
+}
+
+/** CDP params for `Emulation.updateScreen` (headless only; PHYSICAL px) that set the primary virtual display to the profile's, work area included. */
+export function updateScreenParams(g: ScreenGeometry, screenId: string): Record<string, unknown> {
+  const p = (css: number) => Math.round(css * g.dpr);
+  return {
+    screenId, left: 0, top: 0, width: p(g.screen.width), height: p(g.screen.height), devicePixelRatio: g.dpr,
+    workAreaInsets: { top: p(g.insets.top), left: p(g.insets.left), bottom: p(g.insets.bottom), right: p(g.insets.right) },
+  };
 }
 
 /**
@@ -58,10 +157,11 @@ export function windowBoundsFor(fp: Pick<FullFingerprint, 'screen' | 'viewport' 
  * override (setNavigatorOverrides is platform-only and deprecated; addScreen/updateScreen are headless-only and do not
  * feed Emulation.setDeviceMetricsOverride's screen), and setDeviceMetricsOverride must stay page-only (see below).
  */
-export function emulationLimitations(fp: Partial<FullFingerprint>, scope: EmulationScope = 'full'): string[] {
+export function emulationLimitations(fp: Partial<FullFingerprint>, scope: EmulationScope = 'full', o: { nativeScreen?: boolean } = {}): string[] {
   const l: string[] = [];
   if (fp.deviceMemory !== undefined) l.push('deviceMemory');
-  if (fp.screen) l.push('availScreen', 'crossSiteIframeScreen');
+  // availScreen / cross-site iframe screen are only unreachable when the virtual display could not be replaced (headful: the real monitor shows through)
+  if (fp.screen && !o.nativeScreen) l.push('availScreen', 'crossSiteIframeScreen');
   // Patched engine (README, fingerprint-chromium): WebGL vendor/renderer spoofing is Linux-only, so on other OS profiles it is NOT applied.
   if (scope === 'partial' && fp.platform !== 'Linux x86_64' && fp.gpu) l.push('webglMetadata');
   return l;
@@ -75,7 +175,7 @@ export function emulationLimitations(fp: Partial<FullFingerprint>, scope: Emulat
 export type EmulationScope = 'full' | 'partial';
 
 /** Pure: the ordered list of CDP commands that make a stock browser report `fp`. Respects fp.modes === 'real'. */
-export function buildEmulationCommands(fp: FullFingerprint, scope: EmulationScope = 'full'): EmulationCommand[] {
+export function buildEmulationCommands(fp: FullFingerprint, scope: EmulationScope = 'full', o: { nativeScreen?: boolean } = {}): EmulationCommand[] {
   const cmds: EmulationCommand[] = [];
   const full = scope === 'full';
   const langs = fp.languages ?? [];
@@ -121,15 +221,16 @@ export function buildEmulationCommands(fp: FullFingerprint, scope: EmulationScop
   }
   // Page-only: on an out-of-process iframe a metrics override would resize the frame.
   if (fp.screen && fp.viewport) {
-    cmds.push({
-      method: 'Emulation.setDeviceMetricsOverride',
-      params: {
-        width: fp.viewport.width, height: fp.viewport.height,
-        deviceScaleFactor: fp.devicePixelRatio ?? 1, mobile: false,
-        screenWidth: fp.screen.width, screenHeight: fp.screen.height,
-      },
-      types: ['page'],
-    });
+    const metrics = { width: fp.viewport.width, height: fp.viewport.height, deviceScaleFactor: fp.devicePixelRatio ?? 1, mobile: false };
+    if (o.nativeScreen) {
+      // The virtual display (screen, DPR, work area) is already the profile's and the window is sized (launch flags + calibration) so the natural
+      // layout viewport equals the profile viewport (exact at whole-pixel DPRs: new tabs/popups are born right). Only a CORRECTOR remains for the
+      // +-2 css px the window rounds to at fractional DPR: setDeviceMetricsOverride would reset availWidth/availHeight to the screen size (a missing
+      // taskbar is a CreepJS "lower entropy" tell), so the VISIBLE SIZE is set instead (verified live: avail kept; applied after the resize).
+      cmds.push({ method: 'Emulation.setVisibleSize', params: { width: metrics.width, height: metrics.height }, types: ['page'], fallback: { method: 'Emulation.setDeviceMetricsOverride', params: metrics } });
+    } else {
+      cmds.push({ method: 'Emulation.setDeviceMetricsOverride', params: { ...metrics, screenWidth: fp.screen.width, screenHeight: fp.screen.height }, types: ['page'] });
+    }
   }
   if (!fp.clientHints?.mobile) cmds.push({ method: 'Emulation.setTouchEmulationEnabled', params: { enabled: false }, types: ['page'] });
   return cmds;
@@ -178,6 +279,8 @@ export interface EmulationHandle {
   readonly failureCount: number;
   /** Profile fields that cannot be applied natively on this engine (e.g. 'deviceMemory', 'availScreen'); see `emulationLimitations`. */
   readonly limitations: string[];
+  /** True when the (headless) virtual display itself was replaced: screen/avail/DPR are right in every frame, cross-site iframes included. */
+  readonly nativeScreen: boolean;
   /** Non-fatal problems setting the real window bounds (outerWidth/screenX coherence); the target is NOT closed for these. */
   windowFailures: string[];
   /** True once the CDP connection dropped: emulation is gone for every target of this browser. */
@@ -217,8 +320,18 @@ const GONE = /session with given id not found|no session with given id|target cl
  */
 export async function applyEmulation(client: EmulationClient, fp: FullFingerprint, opts: EmulationOptions = {}): Promise<EmulationHandle> {
   const scope = opts.scope ?? 'full';
-  const cmds = buildEmulationCommands(fp, scope);
-  const winBounds = windowBoundsFor(fp);
+  const geo = screenGeometryFor(fp);
+  const winBounds = geo?.window ?? null;
+  // Headless: replace the virtual display itself (screen, DPR, work area) BEFORE any page paints, for every frame incl. cross-site iframes.
+  let nativeScreen = false;
+  if (geo) {
+    try {
+      const infos = await client.send<{ screenInfos?: Array<{ id: string; isPrimary?: boolean }> }>('Emulation.getScreenInfos');
+      const primary = infos.screenInfos?.find((x) => x.isPrimary) ?? infos.screenInfos?.[0];
+      if (primary) { await client.send('Emulation.updateScreen', updateScreenParams(geo, primary.id)); nativeScreen = true; }
+    } catch { /* headful (or an engine without the headless screen API): CDP metrics override on page targets only */ }
+  }
+  const cmds = buildEmulationCommands(fp, scope, { nativeScreen });
   const windowFailures: string[] = [];
   const failures: string[] = [];
   const inflight = new Set<Promise<void>>();
@@ -261,6 +374,20 @@ export async function applyEmulation(client: EmulationClient, fp: FullFingerprin
     }
   };
 
+  /** Measured non-client area of this engine's headless window (outer - layout viewport), from the first (unpaused) page. */
+  let chromeDelta: { w: number; h: number } | undefined;
+  const calibrate = async (sessionId: string, targetId: string) => {
+    try {
+      const w = await client.send<{ bounds: { width: number; height: number } }>('Browser.getWindowForTarget', { targetId });
+      const m = await client.send<{ cssLayoutViewport?: { clientWidth: number; clientHeight: number } }>('Page.getLayoutMetrics', {}, sessionId);
+      const v = m.cssLayoutViewport;
+      if (w?.bounds && v && v.clientWidth > 0 && v.clientHeight > 0) {
+        const d = { w: Math.round(w.bounds.width - v.clientWidth), h: Math.round(w.bounds.height - v.clientHeight) };
+        if (d.w >= 0 && d.w < 200 && d.h >= 0 && d.h < 400) chromeDelta = d;
+      }
+    } catch { /* keep the guess */ }
+  };
+
   /** Targets already configured through an auto-attached session. Later sessions on the same target (e.g. our own explicit attach)
    *  are skipped: they are not paused, would conflict ("Another locale override is already in effect") and must never fail the target. */
   const seen = new Set<string>();
@@ -276,15 +403,24 @@ export async function applyEmulation(client: EmulationClient, fp: FullFingerprin
       if (!SESSION_TYPES.has(type)) return;
       const jobs: Array<Promise<string | null>> = [];
       const job = (label: string, p: Promise<unknown>) => jobs.push(p.then(() => null, (e: Error) => (GONE.test(String(e?.message)) || (label.endsWith('Emulation.setLocaleOverride') && BENIGN_LOCALE.test(String(e?.message))) ? null : `${label}: ${e?.message}`)));
+      // The real window is resized first: a window resize resets the page's visible-size override, so the override must come after it.
+      const winP: Promise<unknown> = type === 'page' && winBounds && ti?.targetId
+        ? (async () => {
+          if (nativeScreen && geo && !chromeDelta && !waiting) await calibrate(sessionId, ti.targetId!);
+          await setWindow(ti.targetId!, nativeScreen && geo ? nativeWindowBounds(geo, chromeDelta ?? HEADLESS_CHROME_GUESS) : winBounds);
+        })().then(() => null, () => null)
+        : Promise.resolve();
       for (const c of cmds) {
         if (!c.types.includes(type as EmulationTargetType)) continue;
-        job(`${type}:${c.method}`, client.send(c.method, c.params, sessionId));
+        const fb = c.fallback;
+        const send = () => (fb ? client.send(c.method, c.params, sessionId).catch(() => client.send(fb.method, fb.params, sessionId)) : client.send(c.method, c.params, sessionId));
+        job(`${type}:${c.method}`, c.method === 'Emulation.setVisibleSize' ? winP.then(send) : send());
       }
       if (type === 'page' || type === 'iframe' || type === 'worker' || type === 'shared_worker') {
         // nested targets (OOPIFs, dedicated workers) of this session must be configured before they run too
         job(`${type}:Target.setAutoAttach`, client.send('Target.setAutoAttach', AUTO_ATTACH, sessionId));
       }
-      if (type === 'page' && winBounds && ti?.targetId) jobs.push(setWindow(ti.targetId, winBounds).then(() => null, () => null));
+      jobs.push(winP.then(() => null));
       const all = Promise.all(jobs);
       let timer: ReturnType<typeof setTimeout> | undefined;
       const settled = await Promise.race([all.then(() => true), new Promise<boolean>((r) => { timer = setTimeout(() => r(false), graceMs); })]);
@@ -330,7 +466,8 @@ export async function applyEmulation(client: EmulationClient, fp: FullFingerprin
 
   return {
     failures,
-    limitations: emulationLimitations(fp, scope),
+    limitations: emulationLimitations(fp, scope, { nativeScreen }),
+    nativeScreen,
     windowFailures,
     get targetsConfigured() { return configured; },
     get failureCount() { return failureCount; },
