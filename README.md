@@ -110,3 +110,5 @@ always disabled, and a monitor probes the upstream every 15 s (`ABX_KILLSWITCH_I
 **Engine pinning.** Each profile records the SHA-256 and version of the engine binary it was created with (legacy profiles are pinned on
 their first successful launch). On a mismatch the launcher audits `engine.drift` and returns `warnings` on the start result;
 `ABX_ENGINE_STRICT=1` refuses the launch (`engine_drift`) until the profile is deliberately re-pinned (`store.repinEngine`).
+#   A d s B r o w s e r  
+ 
