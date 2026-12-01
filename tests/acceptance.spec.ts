@@ -18,7 +18,7 @@ import { startStack, listListeners, parseListeners, isLoopbackHost, isWildcardHo
 import { startSite, type Site } from './support/site.js';
 import { runPreflight, HANG_DIAGNOSIS } from './support/preflight.js';
 import { openPage, hostTimeZone, tzOffsetMinutes } from './support/browser.js';
-import { visit, labelledHashes, hexTokens, parseCreep, consistencyFlags } from './support/online.js';
+import { visit, labelledHashes, hexTokens, creepHashes, readCreep, CREEP_READY_EXPR, CREEP_PROBE_EXPR, consistencyFlags } from './support/online.js';
 
 // ------------------------------------------------------------------ harness
 class Skip extends Error { constructor(public reason: string, public details?: unknown) { super(reason); } }
@@ -112,7 +112,7 @@ describe('1 stability', () => {
           run.online = {};
           for (const s of ONLINE_STAB_SITES) {
             const v = await visit(st.wsEndpoint, s.url, { criterion: C.stability, shotName: `run${String(i).padStart(2, '0')}-${s.key}`, waitFor: s.waitFor, maxWaitMs: s.maxWaitMs ?? 25000 });
-            const labelled = s.key === 'creepjs' ? parseCreep(v.text).hashes : labelledHashes(v.text);
+            const labelled = s.key === 'creepjs' ? creepHashes(v.text) : labelledHashes(v.text);
             run.online[s.key] = { ok: v.ok, error: v.error, labelled, tokens: hexTokens(v.text).slice(0, 12), shot: v.shot };
           }
         }
@@ -252,23 +252,26 @@ describe('2 uniqueness & anti-tamper', () => {
   accept(C.uniqueness, 'CreepJS lies == 0 on a sample of profiles (online)', async () => {
     if (!ONLINE) throw new Skip('ABX_ACCEPT_ONLINE=1 not set: third-party sites are not visited');
     if (!stack.patched) throw new Skip(NEEDS_ENGINE);
-    const sample = uniq.profiles.length ? uniq.profiles.slice(0, 5).map((p) => p.id) : [await stack.newProfile('acc-creep-0', { seed: 31337, os: fpOs })];
+    const sample = uniq.profiles.length ? uniq.profiles.slice(0, 5).map((p) => p.id) : await Promise.all([31337, 777, 20240601].map(async (seed) => { const id = await stack.newProfile(`acc-creep-${seed}`, { seed, os: fpOs }); uniq.profiles.push({ id, seed, h: undefined as never }); return id; }));
     const results: any[] = [];
     for (const [i, id] of sample.entries()) {
       const st = await stack.start(id);
       try {
-        const v = await visit(st.wsEndpoint, 'https://abrahamjuliot.github.io/creepjs/', { criterion: C.uniqueness, shotName: `creepjs-sample-${i + 1}`, waitFor: /trust score|lies/i, maxWaitMs: 70000, settleMs: 4000 });
-        const p = parseCreep(v.text);
+        const v = await visit(st.wsEndpoint, 'https://abrahamjuliot.github.io/creepjs/', { criterion: C.uniqueness, shotName: `creepjs-sample-${i + 1}`, readyExpr: CREEP_READY_EXPR, probeExpr: CREEP_PROBE_EXPR, maxWaitMs: 60000, settleMs: 3000, saveHtml: true });
+        const c = readCreep(v.probe, v.text);
         evidence(C.uniqueness, `creepjs-sample-${i + 1}.txt`, v.text.slice(0, 60000));
-        results.push({ profile: id, ok: v.ok, error: v.error, lies: p.lies ?? 'unparsed', trust: p.trust ?? 'unparsed', shot: v.shot });
+        results.push({ profile: id, seed: uniq.profiles.find((p) => p.id === id)?.seed, pageOk: v.ok, error: v.error, rendered: c.rendered, lies: c.liesCount ?? 'unreadable', liesSource: c.liesSource, trustScore: c.trustScore ?? 'not shown by this CreepJS build', liedSections: c.sections.lied, liesData: c.sections.liesData, boldFail: c.sections.failed, raw: c.raw, shot: v.shot, ms: v.ms });
       } finally { await stack.stop(id); }
     }
     evidence(C.uniqueness, 'creepjs-lies.json', results);
-    const parsed = results.filter((r) => typeof r.lies === 'number');
-    if (!parsed.length) throw new Skip('CreepJS "lies" count could not be parsed from the page text (screenshots saved)', results);
-    const lying = parsed.filter((r) => r.lies > 0);
-    must(!lying.length, `CreepJS reports lies > 0 for ${lying.length}/${parsed.length} sampled profiles`, results);
-    return { reason: `lies == 0 for ${parsed.length}/${results.length} sampled profiles (${results.length - parsed.length} unparsed)`, details: results };
+    const rendered = results.filter((r) => r.rendered);
+    if (!rendered.length) throw new Skip(`CreepJS page did not load/render within the time budget (${results.map((r) => r.error ?? 'no window.Fingerprint').join('; ').slice(0, 300)})`, results);
+    const unreadable = rendered.filter((r) => typeof r.lies !== 'number');
+    must(!unreadable.length, `CreepJS rendered but the lies count could not be read for ${unreadable.length}/${rendered.length} profiles (extraction broken; see creepjs-lies.json)`, results);
+    const lying = rendered.filter((r) => r.lies > 0);
+    const summary = rendered.map((r) => `seed ${r.seed}: lies=${r.lies}, trust=${r.trustScore}`).join('; ');
+    must(!lying.length, `CreepJS reports lies > 0 for ${lying.length}/${rendered.length} sampled profiles: ${lying.map((r) => `seed ${r.seed}: ${r.lies} lies in [${[...r.liedSections, ...Object.keys(r.liesData)].join(', ')}]`).join('; ')}`, results);
+    return { reason: `lies == 0 for ${rendered.length}/${results.length} sampled profiles (${summary})`, details: results };
   }, 15 * 60_000);
 });
 
@@ -470,12 +473,12 @@ describe('3 consistency (local in-page audit)', () => {
     const res: Record<string, any> = {};
     try {
       for (const s of sites) {
-        const v = await visit(st.wsEndpoint, s.url, { criterion: C.consistency, shotName: `${s.key}-fullpage`, waitFor: s.waitFor, maxWaitMs: s.maxWaitMs, settleMs: 4000 });
+        const v = await visit(st.wsEndpoint, s.url, { criterion: C.consistency, shotName: `${s.key}-fullpage`, waitFor: s.waitFor, maxWaitMs: s.maxWaitMs, settleMs: 4000, ...(s.key === 'creepjs' ? { readyExpr: CREEP_READY_EXPR, probeExpr: CREEP_PROBE_EXPR } : {}) });
         evidence(C.consistency, `${s.key}-text.txt`, v.text.slice(0, 80000));
         const flags = consistencyFlags(v.text);
-        const creep = s.key === 'creepjs' ? parseCreep(v.text) : undefined;
-        const verdict = !v.ok || v.text.length < 200 ? 'unparsed' : (flags.length || (creep?.lies ?? 0) > 0 ? 'flags' : 'clean');
-        res[s.key] = { verdict, ok: v.ok, error: v.error, flags, lies: creep?.lies, trust: creep?.trust, shot: v.shot, textChars: v.text.length };
+        const creep = s.key === 'creepjs' ? readCreep(v.probe, v.text) : undefined;
+        const verdict = !v.ok || v.text.length < 200 ? 'unparsed' : (flags.length || (creep?.liesCount ?? 0) > 0 ? 'flags' : 'clean');
+        res[s.key] = { verdict, ok: v.ok, error: v.error, flags, lies: creep?.liesCount, trust: creep?.trustScore, shot: v.shot, textChars: v.text.length };
       }
     } finally { await stack.stop(id); }
     evidence(C.consistency, 'online-summary.json', res);
