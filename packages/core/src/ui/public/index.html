@@ -12,24 +12,9 @@
   <div class="shell" id="shell">
     <aside class="sidebar" aria-label="Navigation">
       <div class="brand"><span class="brand-mark" data-icon="logo"></span><span class="brand-name">ABX Profiles</span></div>
-      <nav class="nav" aria-label="Views">
-        <button type="button" id="tab-profiles" class="navbtn tab" aria-pressed="true"><span class="ico" data-icon="users"></span><span class="lbl">Profiles</span><span id="nav-count" class="count" hidden></span></button>
-        <button type="button" id="tab-trash" class="navbtn tab" aria-pressed="false"><span class="ico" data-icon="trash"></span><span class="lbl">Trash</span></button>
-        <button type="button" id="btn-proxies" class="navbtn"><span class="ico" data-icon="globe"></span><span class="lbl">Proxies</span></button>
-        <button type="button" id="btn-ext" class="navbtn"><span class="ico" data-icon="puzzle"></span><span class="lbl">Extensions</span></button>
-        <button type="button" id="tab-history" class="navbtn tab" aria-pressed="false"><span class="ico" data-icon="clock"></span><span class="lbl">History</span></button>
-        <button type="button" id="tab-templates" class="navbtn tab" aria-pressed="false"><span class="ico" data-icon="copy"></span><span class="lbl">Templates</span></button>
-        <button type="button" id="tab-audit" class="navbtn tab" aria-pressed="false"><span class="ico" data-icon="shield"></span><span class="lbl">Audit</span></button>
-      </nav>
+      <nav class="nav" id="nav-views" aria-label="Views"></nav>
       <p class="navhead">Tools</p>
-      <nav class="nav" aria-label="Tools">
-        <button type="button" id="btn-import" class="navbtn"><span class="ico" data-icon="upload"></span><span class="lbl">Bulk import</span></button>
-        <button type="button" id="btn-statuses" class="navbtn"><span class="ico" data-icon="tag"></span><span class="lbl">Statuses</span></button>
-        <button type="button" id="btn-vault" class="navbtn"><span class="ico" data-icon="lock"></span><span class="lbl">Vault</span></button>
-        <button type="button" id="btn-sessions" class="navbtn"><span class="ico" data-icon="archive"></span><span class="lbl">Sessions</span></button>
-        <button type="button" id="btn-security" class="navbtn"><span class="ico" data-icon="shield"></span><span class="lbl">Security</span></button>
-        <button type="button" id="btn-settings" class="navbtn"><span class="ico" data-icon="gear"></span><span class="lbl">Settings</span></button>
-      </nav>
+      <nav class="nav" id="nav-tools" aria-label="Tools"></nav>
       <div class="sidefoot"><button type="button" id="btn-logout" class="navbtn" hidden><span class="ico" data-icon="logout"></span><span class="lbl">Forget token</span></button></div>
     </aside>
 
@@ -72,13 +57,6 @@
         <section id="app" hidden>
           <div class="bulk" id="bulk" hidden>
             <span id="bulk-count"></span>
-            <button type="button" data-bulk="start">Start</button>
-            <button type="button" data-bulk="stop">Stop</button>
-            <button type="button" data-bulk="tag">Add tag...</button>
-            <button type="button" data-bulk="proxies">Assign proxies...</button>
-            <button type="button" data-bulk="trash" class="danger">Trash</button>
-            <button type="button" data-bulk="restore">Restore</button>
-            <button type="button" data-bulk="purge" class="danger">Purge</button>
           </div>
 
           <div class="selbar"><label class="inline"><input type="checkbox" id="sel-all" aria-label="Select all"> <span>Select all</span></label><span id="count-label" class="hint"></span></div>
@@ -359,6 +337,7 @@
         <button type="submit" class="primary">Add rotation</button>
       </form>
     </fieldset>
+    <div id="se-panels"></div>
     <p id="se-msg" role="status"></p>
     <div class="actions"><button type="button" id="se-close">Close</button></div>
   </dialog>
@@ -450,6 +429,6 @@
     </form>
   </dialog>
 
-  <script src="/app.js" type="module"></script>
+  <script src="/js/app.js" type="module"></script>
 </body>
 </html>

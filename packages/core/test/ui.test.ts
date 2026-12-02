@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createServer, request, type IncomingHttpHeaders, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createUiServer } from '../src/ui/index.js';
+import { uiJs, uiJsFiles, readUi } from './ui-support.js';
 
 const API_KEY = 'real-api-key-xyz';
 const TOKEN = 'session-token-abc';
@@ -54,24 +55,33 @@ describe('static serving', () => {
     expect(csp).not.toContain('unsafe-inline');
     expect(csp).not.toMatch(/https?:/);
     expect(r.headers['x-content-type-options']).toBe('nosniff');
-    expect(r.text).toContain('<script src="/app.js" type="module"></script>');
+    expect(r.text).toContain('<script src="/js/app.js" type="module"></script>');
     expect(r.text).not.toContain(API_KEY);
     expect(r.text).not.toContain(TOKEN);
   });
 
   it('serves js and css, 404s everything else, GET/HEAD only', async () => {
-    expect((await call('GET', '/app.js')).headers['content-type']).toContain('text/javascript');
+    expect((await call('GET', '/js/app.js')).headers['content-type']).toContain('text/javascript');
+    expect((await call('GET', '/js/core/api.js')).headers['content-type']).toContain('text/javascript');
+    expect((await call('GET', '/js/app.js')).headers['cache-control']).toBe('no-store');
+    expect((await call('GET', '/app.js')).status).toBe(404); // the monolith is gone
     expect((await call('GET', '/style.css')).headers['content-type']).toContain('text/css');
     expect((await call('GET', '/../package.json')).status).toBe(404);
     expect((await call('GET', '/%2e%2e/package.json')).status).toBe(404);
     expect((await call('GET', '/nope')).status).toBe(404);
+    expect((await call('HEAD', '/js/app.js')).status).toBe(200);
+    expect((await call('POST', '/js/app.js')).status).toBe(405);
+    for (const p of ['/js/../package.json', '/js/%2e%2e/index.ts', '/js/core/../../index.ts', '/js/core/%2e%2e/%2e%2e/index.js', '/js/..%2findex.js', '/js/core/..%5c..%5cindex.js', '/js//core/api.js', '/js/core/', '/js/', '/js', '/js/nope.js', '/js/core/api.js%00', '/js/core/api.mjs', '/js/core/api.js/', '/js/app.js.map', '/js/index.html']) {
+      expect((await call('GET', p)).status, p).toBe(404);
+    }
+    for (const f of uiJsFiles()) expect((await call('GET', '/' + f)).headers['content-type'], f).toContain('text/javascript');
     expect((await call('POST', '/')).status).toBe(405);
     expect((await call('HEAD', '/')).status).toBe(200);
   });
 
   it('has no inline scripts, handlers or external URLs in the assets; app.js never uses innerHTML', async () => {
     const html = (await call('GET', '/')).text;
-    const js = (await call('GET', '/app.js')).text;
+    const js = uiJs();
     const css = (await call('GET', '/style.css')).text;
     expect(html).not.toMatch(/<script(?![^>]*\bsrc=)/i);
     expect(html).not.toMatch(/\son[a-z]+\s*=/i);
@@ -84,19 +94,26 @@ describe('static serving', () => {
 describe('feature panels', () => {
   it('ships the panels, builds DOM with textContent only, and only talks to the /api proxy', async () => {
     const html = (await call('GET', '/')).text;
-    const js = (await call('GET', '/app.js')).text;
-    for (const id of ['dlg-proxy', 'dlg-import', 'dlg-cookies', 'dlg-status', 'dlg-ext', 'dlg-pw', 'view-history', 'view-templates', 'view-audit', 'btn-quick', 'a-verify', 'p-startpages', 'p-bookmarks', 'p-status', 'p-ext', 'dlg-settings', 'btn-settings', 'se-onebyone', 'se-trash', 'rot-form', 'dlg-ls', 'dlg-create', 'cr-form', 'cr-name', 'cr-swatches', 'cr-preset', 'cr-proxy', 'cr-proxy-test', 'cr-launch', 'cr-create', 'cr-wm-natural', 'cr-wm-emulated', 'cards', 'toasts', 'statusbar', 'sb-engine', 'sb-running', 'btn-new', 'btn-view-grid', 'btn-view-list', 'f-sort', 'btn-empty-create', 'tab-profiles', 'tab-trash', 'btn-proxies', 'btn-ext', 'tab-history', 'tab-templates']) {
+    const js = uiJs();
+    for (const id of ['dlg-proxy', 'dlg-import', 'dlg-cookies', 'dlg-status', 'dlg-ext', 'dlg-pw', 'view-history', 'view-templates', 'view-audit', 'btn-quick', 'a-verify', 'p-startpages', 'p-bookmarks', 'p-status', 'p-ext', 'dlg-settings', 'se-onebyone', 'se-trash', 'rot-form', 'dlg-ls', 'dlg-create', 'cr-form', 'cr-name', 'cr-swatches', 'cr-preset', 'cr-proxy', 'cr-proxy-test', 'cr-launch', 'cr-create', 'cr-wm-natural', 'cr-wm-emulated', 'cards', 'toasts', 'statusbar', 'sb-engine', 'sb-running', 'btn-new', 'btn-view-grid', 'btn-view-list', 'f-sort', 'btn-empty-create']) {
       expect(html, id).toContain(`id="${id}"`);
     }
+    // sidebar buttons are generated from the registry: each keeps its legacy DOM id
+    for (const id of ['btn-settings','btn-proxies','btn-ext','tab-profiles','tab-trash','tab-history','tab-templates']) expect(js, id).toContain(`domId: '${id}'`);
     for (const route of ['/proxies/parse', '/proxies/check', '/proxies/assign', '/profiles/import', '/templates', '/history', '/audit', '/statuses', '/extensions', '/profiles/quick', '/save-regular', '/password', '/cookies', '/settings', '/rotations', '/proxies/change-ip', '/localstorage', '/presets', '/proxy-check', '/start', '/stop']) {
       expect(js, route).toContain(route);
     }
     expect(js).not.toMatch(/fetch\(\s*['"`]https?:/);
     expect(js).not.toMatch(/\.(innerHTML|outerHTML)|insertAdjacentHTML|document\.write|eval\(|new Function/);
     // secrets (cookies, passwords, tokens) are never persisted: the only browser storage use is the cards/list layout choice
-    for (const m of js.matchAll(/prefStore\(\)\.(?:get|set)Item\(([^)]*)\)/g)) expect(m[1]).toContain('VIEW');
-    expect(js).toContain("const VIEW_KEY = 'abx.view'");
-    expect(js).not.toMatch(/prefStore\(\)\.setItem\([^)]*(?:cookie|password|secret|token)/i);
+    const store = readUi('js/core/store.js');
+    for (const f of uiJsFiles()) if (f !== 'js/core/store.js') expect(readUi(f), f).not.toMatch(/prefStore/);
+    for (const m of store.matchAll(/prefStore\(\)\.(?:get|set)Item\(([^)]*)\)/g)) expect(m[1]).toMatch(/keyOf\(|VIEW_KEY/);
+    expect(store).toContain("export const VIEW_KEY = 'abx.view'");
+    expect(store).toMatch(/cookie\|password\|secret\|token/); // runtime refusal of secret-looking keys
+    expect(js).not.toMatch(/pref(?:Set|Get)\(\s*['"][^'"]*(?:cookie|password|secret|token)/i);
+    // sessionStorage is used only by the session module (the idle-expiring session token)
+    for (const f of uiJsFiles()) if (f !== 'js/core/session.js') expect(readUi(f), f).not.toMatch(/sessionStorage/);
     expect(html).not.toMatch(/<input[^>]*type="password"[^>]*value=/i);
     // the change-IP URL is a secret: its field is a password input and is cleared after use
     expect(html).toMatch(/<input id="rot-url" type="password"/);
@@ -215,7 +232,7 @@ describe('manager redesign (cards, quick create, status bar)', () => {
 
   it('is CSP-clean: no style attributes or setAttribute(style), colors via CSSOM custom properties only', async () => {
     const html = (await call('GET', '/')).text;
-    const js = (await call('GET', '/app.js')).text;
+    const js = uiJs();
     expect(html).not.toMatch(/\sstyle\s*=/i);
     expect(js).not.toMatch(/setAttribute\(\s*['"]style['"]/);
     expect(js).not.toMatch(/\.cssText|\.on[a-z]+\s*=\s*function|\bon(click|change|input|submit)\s*=\s*['"]/);
@@ -227,7 +244,7 @@ describe('manager redesign (cards, quick create, status bar)', () => {
   });
 
   it('ships the quick-create contract: presets dropdown, proxy test, window modes, create + launch', async () => {
-    const js = (await call('GET', '/app.js')).text;
+    const js = uiJs();
     expect(js).toContain("api('GET', '/presets')");
     expect(js).toContain("{ proxy: s }");
     expect(js).toMatch(/windowMode: \$\('cr-wm-emulated'\)\.checked \? 'emulated' : 'natural'/);
@@ -240,7 +257,7 @@ describe('manager redesign (cards, quick create, status bar)', () => {
   });
 
   it('draws OS icons and avatars with DOM APIs (no external assets)', async () => {
-    const js = (await call('GET', '/app.js')).text;
+    const js = uiJs();
     expect(js).toContain('createElementNS');
     for (const i of ['windows', 'apple', 'linux']) expect(js).toContain(`${i}:`);
     const css = (await call('GET', '/style.css')).text;
@@ -251,7 +268,7 @@ describe('manager redesign (cards, quick create, status bar)', () => {
   });
 
   it('keeps the token flow: #token fragment, no login screen when present, manual fallback', async () => {
-    const js = (await call('GET', '/app.js')).text;
+    const js = uiJs();
     const html = (await call('GET', '/')).text;
     expect(js).toContain('(?:^#|&)token=');
     expect(js).toContain("history.replaceState(null, '', location.pathname)");

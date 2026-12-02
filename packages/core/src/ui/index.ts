@@ -3,7 +3,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export interface UiOptions {
@@ -21,9 +21,13 @@ const TOKEN_HEADER = 'x-abx-session';
 const ASSETS: Record<string, { file: string; type: string }> = {
   '/': { file: 'index.html', type: 'text/html; charset=utf-8' },
   '/index.html': { file: 'index.html', type: 'text/html; charset=utf-8' },
-  '/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8' },
   '/style.css': { file: 'style.css', type: 'text/css; charset=utf-8' },
 };
+
+// ES modules live under public/js/. Only plain ".js" files with a conservative path shape are served; the
+// path is matched against this pattern and re-checked to stay inside the js directory (no "..", no "%", no "\\").
+const JS_PATH = /^\/js\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.js$/;
+const JS_TYPE = 'text/javascript; charset=utf-8';
 
 class HttpError extends Error { constructor(readonly status: number, msg: string) { super(msg); } }
 
@@ -52,6 +56,7 @@ export function createUiServer(opts: UiOptions) {
   if (api.protocol !== 'http:') throw new Error('apiUrl must be http://');
   const token = opts.token ?? randomBytes(24).toString('base64url');
   const pub = publicDir();
+  const jsRoot = resolve(pub, 'js');
   // The page only ever talks to this server (/api/* proxy), so connect-src is 'self'.
   const CSP = "default-src 'self'; connect-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
   const secHeaders = {
@@ -83,10 +88,17 @@ export function createUiServer(opts: UiOptions) {
 
   async function serveStatic(req: IncomingMessage, res: ServerResponse, pathname: string) {
     if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'Method not allowed');
+    let file: string, type: string;
     const a = Object.prototype.hasOwnProperty.call(ASSETS, pathname) ? ASSETS[pathname] : undefined;
-    if (!a) throw new HttpError(404, 'Not found');
-    const data = await readFile(join(pub, a.file));
-    res.writeHead(200, { ...secHeaders, 'content-type': a.type, 'content-length': data.length });
+    if (a) { file = join(pub, a.file); type = a.type; }
+    else if (JS_PATH.test(pathname) && !pathname.includes('..')) {
+      file = resolve(pub, pathname.slice(1));
+      if (!file.startsWith(jsRoot + sep)) throw new HttpError(404, 'Not found');
+      type = JS_TYPE;
+    } else throw new HttpError(404, 'Not found');
+    let data: Buffer;
+    try { data = await readFile(file); } catch { throw new HttpError(404, 'Not found'); }
+    res.writeHead(200, { ...secHeaders, 'content-type': type, 'content-length': data.length });
     res.end(req.method === 'HEAD' ? undefined : data);
   }
 

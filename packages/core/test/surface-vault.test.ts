@@ -6,6 +6,7 @@ import { ApiClient } from '../src/cli/client.js';
 import { EXIT, runCli } from '../src/cli/cli.js';
 import { createMcpServer } from '../src/mcp/server.js';
 import { createUiServer } from '../src/ui/index.js';
+import { uiJs } from './ui-support.js';
 
 const KEY = 'sek-key-123456';
 const MASTER = 'MASTER-PW-xyz';
@@ -208,10 +209,11 @@ afterAll(async () => { await ui.close(); await new Promise((r) => fake.close(r))
 describe('UI vault / sessions / security dialogs', () => {
   it('ships the dialogs, secret inputs are password fields, and the code is textContent-only and CSP-clean', async () => {
     const html = (await call('GET', '/')).text;
-    const js = (await call('GET', '/app.js')).text;
-    for (const id of ['btn-vault', 'dlg-vault', 'va-attention', 'va-list', 'va-global-on', 'btn-sessions', 'dlg-sessions', 'ss-export', 'ss-import', 'ss-path', 'ss-ipath', 'ss-max', 'ss-over', 'btn-security', 'dlg-security', 'sc-kdf', 'sc-upgrade']) {
+    const js = uiJs();
+    for (const id of ['dlg-vault', 'va-attention', 'va-list', 'va-global-on', 'dlg-sessions', 'ss-export', 'ss-import', 'ss-path', 'ss-ipath', 'ss-max', 'ss-over', 'dlg-security', 'sc-kdf', 'sc-upgrade']) {
       expect(html, id).toContain(`id="${id}"`);
     }
+    for (const id of ['btn-vault', 'btn-sessions', 'btn-security']) expect(js, id).toContain(`domId: '${id}'`); // sidebar buttons come from the registry
     for (const id of ['ss-pw', 'ss-ipw', 'sc-pw']) expect(html, id).toMatch(new RegExp(`<input id="${id}" type="password"`));
     expect(html).toMatch(/Upgrade to Argon2id/);
     expect(html).toMatch(/must be stopped/i);

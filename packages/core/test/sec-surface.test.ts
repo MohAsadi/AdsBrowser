@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { ApiClient } from '../src/cli/client.js';
 import { EXIT, runCli, writeSecretFile } from '../src/cli/cli.js';
 import { createMcpServer } from '../src/mcp/server.js';
+import { uiJs, uiJsFiles, readUi } from './ui-support.js';
 
 const KEY = 'sek-key-123456';
 const calls: string[] = [];
@@ -181,9 +182,9 @@ describe('CLI: secret files', () => {
 });
 
 // ---------------------------------------------------------------- UI
-describe('UI: static audit of app.js / index.html', () => {
+describe('UI: static audit of js/** modules / index.html', () => {
   const root = join(__dirname, '..', 'src', 'ui', 'public');
-  const js = readFileSync(join(root, 'app.js'), 'utf8');
+  const js = uiJs();
   const html = readFileSync(join(root, 'index.html'), 'utf8');
 
   it('contains no HTML-injection or URL-assignment sinks', () => {
