@@ -2,12 +2,14 @@
 import { HttpError } from './http.js';
 import { randomInt } from 'node:crypto';
 import { getPreset } from '../fingerprint/presets.js';
+import { OverrideError, parseStoredOverrides } from '../fingerprint/overrides.js';
 import { parseProxy } from '../proxy/parse.js';
 import type { ProxyConfig } from '../engine/adapter.js';
 import type { ProfileData } from '../store/profileStore.js';
 import type { StatusStore } from '../features/status.js';
 import { validateBookmarks, validateExtensionIds, validateStartPages } from '../features/validate.js';
 import { validateWorkflow, type Workflow } from '../automation/workflow.js';
+import { lintSteps } from '../automation/steps.js';
 import type { TemplateInput } from '../data/templates.js';
 import type { FractionMode } from '../automation/robot.js';
 
@@ -176,6 +178,13 @@ export function validateProfileData(b: O, partial: boolean, deps: ProfileDeps = 
   }
   // Create: `preset` at the top level (with no fingerprint, or a fingerprint without seed/os) is shorthand for fingerprint.preset.
   if (!partial || 'fingerprint' in b) out.fingerprint = checkFingerprint(b.fingerprint, partial ? undefined : b.preset);
+  if ('fingerprintOverrides' in b) {
+    if (b.fingerprintOverrides === null) out.fingerprintOverrides = undefined;
+    else {
+      try { const ov = parseStoredOverrides(b.fingerprintOverrides); out.fingerprintOverrides = Object.keys(ov).length ? ov : undefined; }
+      catch (e) { if (e instanceof OverrideError) bad(`fingerprintOverrides.${e.message}`); throw e; }
+    }
+  }
   if ('group' in b) {
     if (b.group !== null && (typeof b.group !== 'string' || b.group.length > 200)) bad('group must be a string (max 200)');
     out.group = b.group ?? undefined;
@@ -323,50 +332,10 @@ function ident(v: unknown, what: string): string {
   return v as string;
 }
 
-function checkSteps(steps: unknown, where: string, depth: number, count: { n: number }): void {
-  if (!Array.isArray(steps)) bad(`${where}: steps must be an array`);
-  if (depth > MAX_DEPTH) bad('workflow is nested too deeply');
-  for (const [i, raw] of (steps as unknown[]).entries()) {
-    if (++count.n > MAX_STEPS) bad(`workflow has more than ${MAX_STEPS} steps`);
-    const p = `${where}[${i}]`;
-    const s = obj(raw, p);
-    const common = ['type', 'id', 'timeoutMs', 'continueOnError'];
-    const keys: Record<string, string[]> = {
-      navigate: ['url'], click: ['selector'], type: ['selector', 'text', 'humanize'], wait: ['ms', 'selector'], scroll: ['x', 'y', 'to'],
-      evaluate: ['expression', 'saveAs'], screenshot: ['path', 'format'], loop: ['count', 'steps', 'indexVar'], if: ['selector', 'then', 'else'], setVar: ['name', 'value'],
-    };
-    const t = s.type as string;
-    if (typeof t !== 'string' || !Object.prototype.hasOwnProperty.call(keys, t)) bad(`${p}: unknown step type`);
-    exact(s, [...common, ...keys[t]!], p);
-    str(s, 'id', { optional: true, max: 100 });
-    int(s, 'timeoutMs', { min: 1, max: 120000, optional: true });
-    bool(s, 'continueOnError');
-    switch (t) {
-      case 'navigate': {
-        const u = str(s, 'url', { min: 1, max: 2048 })!;
-        if (!/^https?:\/\//i.test(u) && !u.startsWith('{{') && u !== 'about:blank') bad(`${p}: navigate url must be http(s)`);
-        break;
-      }
-      case 'click': str(s, 'selector', { min: 1, max: 2000 }); break;
-      case 'type': str(s, 'selector', { min: 1, max: 2000 }); str(s, 'text', { max: 10000 }); bool(s, 'humanize'); break;
-      case 'wait':
-        if (s.ms === undefined && s.selector === undefined) bad(`${p}: wait needs ms or selector`);
-        int(s, 'ms', { min: 0, max: 120000, optional: true }); str(s, 'selector', { optional: true, min: 1, max: 2000 }); break;
-      case 'scroll': num(s, 'x', { min: -1e6, max: 1e6, optional: true }); num(s, 'y', { min: -1e6, max: 1e6, optional: true }); oneOf(s, 'to', ['top', 'bottom'] as const); break;
-      case 'evaluate': str(s, 'expression', { min: 1, max: 10000 }); if (s.saveAs !== undefined) ident(s.saveAs, 'saveAs'); break;
-      case 'screenshot': str(s, 'path', { min: 1, max: 260 }); oneOf(s, 'format', ['png', 'jpeg'] as const); break;
-      case 'setVar': ident(s.name, 'name'); if (!['string', 'number', 'boolean'].includes(typeof s.value)) bad(`${p}: value must be a string, number or boolean`); if (typeof s.value === 'string' && s.value.length > 10000) bad(`${p}: value too long`); break;
-      case 'loop':
-        if (typeof s.count === 'number') int(s, 'count', { min: 0, max: 1000 }); else str(s, 'count', { min: 1, max: 100 });
-        if (s.indexVar !== undefined) ident(s.indexVar, 'indexVar');
-        checkSteps(s.steps, `${p}.steps`, depth + 1, count); break;
-      case 'if':
-        str(s, 'selector', { min: 1, max: 2000 });
-        checkSteps(s.then, `${p}.then`, depth + 1, count);
-        if (s.else !== undefined) checkSteps(s.else, `${p}.else`, depth + 1, count);
-        break;
-    }
-  }
+function checkSteps(steps: unknown, _where: string, _depth: number, _count: { n: number }): void {
+  // One schema table (automation/steps.ts) drives strict validation; the first problem is reported with its step path.
+  const errs = lintSteps(steps, { maxSteps: MAX_STEPS, maxDepth: MAX_DEPTH });
+  if (errs.length) bad(`steps[${errs[0]!.path}]: ${errs[0]!.message}`);
 }
 
 export function validateVars(v: unknown, what: string): Record<string, unknown> {

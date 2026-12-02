@@ -3,12 +3,13 @@ import type { ProfileData } from '../store/profileStore.js';
 import type { ProxyConfig } from '../engine/adapter.js';
 import { expandMacros, MacroError } from './macros.js';
 import { normalizeTags } from './organize.js';
+import { getPreset } from '../fingerprint/presets.js';
 
 /** Delimited text (CSV/TSV/TXT) via parseBulkImport, or pre-split rows (e.g. from the .xlsx reader in xlsx.ts) via parseBulkRecords. */
 export const MAX_START_TABS = 10;
 export const MAX_NAME_LENGTH = 100;
 
-export type BulkField = 'name' | 'group' | 'tags' | 'notes' | 'proxy' | 'startUrls' | 'login' | 'email' | 'os';
+export type BulkField = 'name' | 'group' | 'tags' | 'notes' | 'proxy' | 'startUrls' | 'login' | 'email' | 'os' | 'preset' | 'status' | 'color';
 /** Column order used when there is no header row and no columnMap. */
 export const DEFAULT_COLUMNS: BulkField[] = ['name', 'group', 'tags', 'notes', 'proxy', 'startUrls', 'login', 'email', 'os'];
 
@@ -22,6 +23,9 @@ const ALIASES: Record<BulkField, string[]> = {
   login: ['login', 'authlogin', 'username', 'user'],
   email: ['email', 'mail', 'emailaddress'],
   os: ['os', 'platform'],
+  preset: ['preset', 'hardware', 'hardwarepreset'],
+  status: ['status'],
+  color: ['color', 'colour'],
 };
 
 export interface BulkImportOptions {
@@ -213,7 +217,8 @@ export function parseBulkRecords(records: { line: number; cells: string[] }[], d
   const now = opts.now ?? new Date();
 
   data.forEach((rec, index) => {
-    const get = (f: BulkField) => { const i = cols[f]; return i === undefined ? '' : (rec.cells[i] ?? '').trim(); };
+    // A leading apostrophe before = + - @ is the spreadsheet formula-injection guard written by the exporter (profileExport.safeCell): undo it.
+    const get = (f: BulkField) => { const i = cols[f]; return i === undefined ? '' : (rec.cells[i] ?? '').trim().replace(/^'(?=[=+\-@])/, ''); };
     const fail = (message: string) => { result.errors.push({ line: rec.line, message }); };
     try {
       const login = get('login') || undefined, email = get('email') || undefined;
@@ -258,9 +263,25 @@ export function parseBulkRecords(records: { line: number; cells: string[] }[], d
       if (notes && CTRL_TEXT.test(notes)) return fail('Notes contain control characters');
       if (tags.some((t) => CTRL_ALL.test(t))) return fail('Tags contain control characters');
       const seed = opts.seed ? opts.seed(index) : randomInt(1, 2 ** 31 - 1);
+      // preset / status / color (round-trip columns of the profile export). A preset fixes the OS; an unknown preset is a row error.
+      const presetRaw = get('preset');
+      let preset: string | undefined;
+      if (presetRaw) {
+        const pr = getPreset(presetRaw);
+        if (!pr) return fail(`Unknown hardware preset ${JSON.stringify(presetRaw.slice(0, 64))}`);
+        if (osRaw && pr.os !== os) return fail(`Preset ${pr.id} is for ${pr.os}, not ${os}`);
+        preset = pr.id; os = pr.os;
+      }
+      const status = get('status');
+      if (status && (status.length > 40 || CTRL_ALL.test(status))) return fail('Invalid status');
+      const colorRaw = get('color');
+      if (colorRaw && !/^#[0-9a-fA-F]{6}$/.test(colorRaw)) return fail('Color must be #rrggbb');
       result.rows.push({
         line: rec.line, startTabs,
-        data: { name, ...(group ? { group } : {}), tags, ...(notes ? { notes } : {}), fingerprint: { seed, os }, ...(proxy ? { proxy } : {}) },
+        data: {
+          name, ...(group ? { group } : {}), tags, ...(notes ? { notes } : {}), fingerprint: { seed, os, ...(preset ? { preset } : {}) }, ...(proxy ? { proxy } : {}),
+          ...(status ? { status } : {}), ...(colorRaw ? { color: colorRaw.toLowerCase() } : {}),
+        },
       });
     } catch (e) {
       fail(e instanceof MacroError || e instanceof Error ? e.message : String(e));

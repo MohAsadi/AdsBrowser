@@ -13,6 +13,7 @@ export interface CliEnv {
   platform?: string;
 }
 
+const NL = String.fromCharCode(10), TAB = String.fromCharCode(9);
 export const EXIT = { OK: 0, ERROR: 1, USAGE: 2, AUTH: 3, UNREACHABLE: 4, NOT_FOUND: 5 } as const;
 
 const HELP = [
@@ -63,6 +64,8 @@ const HELP = [
   '              [--block-media] [--accept-consent] [--no-scroll] [--no-shuffle] [--timeout MS]',
   '  workflow <id> --file W.json [--timeout MS]',
   '  abort <id>                           (abort a running robot/workflow)',
+  '  workflows list | get <id> | delete <id> | export <id> [--out F] | import --file W.json [--name N]',
+  '  workflows run <id> --profiles a,b [--auto-start] [--headless] [--stop-after] [--vars-file V.json] [--concurrency N] [--timeout MS] [--no-wait]',
   '  sync start --master ID --followers a,b | sync stop | sync status',
   '  layout tile --count N --screen WxH [--mode grid|overlap] [--ids a,b]',
   '  schedules list | add --file S.json | remove <id>',
@@ -80,7 +83,7 @@ const HELP = [
 ].join('\n');
 
 interface Parsed { pos: string[]; flags: Record<string, string | true> }
-const BOOL_FLAGS = new Set(['json', 'headless', 'trash', 'help', 'only-working', 'block-media', 'accept-consent', 'no-scroll', 'no-shuffle', 'dry-run', 'remove', 'verify', 'start', 'allow-remote', 'overwrite', 'include-data']);
+const BOOL_FLAGS = new Set(['json', 'headless', 'trash', 'help', 'only-working', 'block-media', 'accept-consent', 'no-scroll', 'no-shuffle', 'dry-run', 'remove', 'verify', 'start', 'allow-remote', 'overwrite', 'include-data', 'auto-start', 'stop-after', 'no-wait']);
 /** Flags whose value is a secret: also accepted as --<name>-file F, or '-' for stdin. */
 const SECRET_FLAGS = new Set(['key', 'password', 'old', 'new', 'token', 'change-url']);
 const LOOPBACK = /^(localhost|127(?:\.\d{1,3}){3}|::1)$/i;
@@ -491,6 +494,38 @@ export async function runCli(argv: string[], ctx: CliEnv = {}): Promise<number> 
       const ids = str(flags, 'ids'); if (ids !== undefined) body.profileIds = csv(ids);
       if (count === undefined && ids === undefined) throw new UsageError('--count or --ids is required');
       emit(await client.layoutTile(body), (d) => `${d.rects.length} window(s), applied ${d.applied}\n` + d.rects.map((r: any) => `  ${r.x},${r.y} ${r.width}x${r.height}`).join('\n'));
+    } else if (cmd === 'workflows') {
+      if (sub === 'list') emit(await client.listWorkflows(), (d) => d.map((w: any) => `${w.id}${TAB}${w.name}${TAB}${w.stepCount} step(s)`).join(NL) || '(no workflows)');
+      else if (sub === 'get') emit(await client.getWorkflow(need(2)), (d) => JSON.stringify(d, null, 2));
+      else if (sub === 'delete') emit(await client.deleteWorkflow(need(2)), () => 'deleted');
+      else if (sub === 'export') {
+        const w = await client.getWorkflow(need(2));
+        const doc = { name: w.name, description: w.description, vars: w.vars, steps: w.steps };
+        const outFile = str(flags, 'out');
+        if (outFile !== undefined) { fs.writeFile(outFile, JSON.stringify(doc, null, 2)); out.write(`exported to ${outFile}`); }
+        else out.write(JSON.stringify(redact(doc), null, 2));
+      } else if (sub === 'import') {
+        const doc = parseJson(readText(flags), 'workflow');
+        const nm = str(flags, 'name'); if (nm !== undefined) doc.name = nm;
+        emit(await client.saveWorkflow(doc), (d) => `imported ${d.id}	${d.name}`);
+      } else if (sub === 'run') {
+        const profiles = str(flags, 'profiles');
+        if (!profiles) throw new UsageError('--profiles a,b is required');
+        const body: Record<string, unknown> = { kind: 'workflow', workflowId: need(2), profileIds: csv(profiles), source: 'cli', autoStart: flags['auto-start'] === true, headless: flags.headless === true, stopAfter: flags['stop-after'] === true };
+        const vf = str(flags, 'vars-file'); if (vf !== undefined) body.vars = parseJson(rfile(vf), 'vars');
+        const c = str(flags, 'concurrency'); if (c !== undefined) body.concurrency = Number(c);
+        const t = str(flags, 'timeout'); if (t !== undefined) body.timeoutMs = Number(t);
+        const started = await client.startRuns(body);
+        if (flags['no-wait'] === true) { emit(started, (d) => d.runs.map((r: any) => `${r.id}${TAB}${r.profileId}${TAB}${r.status}`).join(NL)); return EXIT.OK; }
+        const done: any[] = [];
+        for (const r of started.runs) {
+          let cur: any = r;
+          for (let i = 0; i < 7200 && ['queued', 'running'].includes(cur.status); i++) { await new Promise((x) => setTimeout(x, ctx.env?.ABX_POLL_MS ? Number(ctx.env.ABX_POLL_MS) : 1000)); cur = await client.getRun(r.id); }
+          done.push(cur);
+        }
+        emit(done, (d) => d.map((r: any) => `${r.id}${TAB}${r.profileId}${TAB}${r.status}${r.error ? TAB + r.error : ''}`).join(NL));
+        return done.every((r) => r.status === 'ok') ? EXIT.OK : EXIT.ERROR;
+      } else throw new UsageError(`Unknown workflows subcommand: ${sub ?? '(none)'}`);
     } else if (cmd === 'schedules') {
       if (sub === 'list') emit(await client.listSchedules(), (d) => d.map((s: any) => `${s.id}\t${s.task.type}\t${s.task.profileId}\t${JSON.stringify(s.schedule)}\t${s.nextRunAt ? new Date(s.nextRunAt).toISOString() : '-'}`).join('\n') || '(no schedules)');
       else if (sub === 'add') emit(await client.addSchedule(parseJson(readText(flags), 'schedule')), (d) => `scheduled ${d.id}`);

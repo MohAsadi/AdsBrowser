@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { Backend } = require('./backend.cjs');
 const { Config, resolveEngine } = require('./config.cjs');
+const { parseLaunchProfile } = require('./launch-arg.cjs');
 
 const PKG = app.isPackaged;
 const exeDir = path.dirname(process.execPath);
@@ -44,13 +45,15 @@ const cfg = new Config(userData, defaults);
 
 const backendEntry = PKG ? path.join(resDir, 'backend', 'dist', 'main.js') : path.join(__dirname, '..', '..', 'core', 'dist', 'main.js');
 let engine = resolveEngine({ cfg, env: process.env, exeDir });
-const backend = new Backend({ entry: backendEntry, cwd: userData, dataDir, enginePath: engine.path, log });
+const backend = new Backend({ entry: backendEntry, cwd: userData, dataDir, enginePath: engine.path, log, appExe: process.execPath, packaged: PKG });
 
 const ICON = path.join(__dirname, 'icon.png');
 const UNLOCK_URL = require('node:url').pathToFileURL(path.join(__dirname, 'unlock.html')).href;
 
 let unlockWin = null, mainWin = null, password = '', uiOrigin = '', quitting = false, replacing = false, handlingCrash = false;
 let idleTimer = null;
+// Per-profile shortcut: `--launch-profile=<uuid>` (first instance argv, or second-instance argv). Held until the backend is unlocked, then started once.
+let pendingLaunch = parseLaunchProfile(process.argv);
 
 const storeExists = () => fs.existsSync(path.join(dataDir, 'store.db'));
 const canRemember = () => { try { return safeStorage.isEncryptionAvailable(); } catch { return false; } };
@@ -103,6 +106,18 @@ function showUnlock(extra = {}) {
 }
 let initExtra = {};
 
+async function runPendingLaunch() {
+  const id = pendingLaunch;
+  if (!id || !backend.info) return;
+  pendingLaunch = null;
+  try {
+    const res = await fetch(new URL('api/profiles/' + id + '/start', backend.info.ui), { method: 'POST', headers: { 'x-abx-session': backend.info.token, 'content-type': 'application/json' }, body: '{}' });
+    log('[desktop] launch-profile ' + id.slice(0, 8) + ' -> HTTP ' + res.status);
+    if (res.status === 423) dialog.showErrorBox('AdsBrowser', 'That profile is password protected. Open it from the manager to enter its password.');
+    else if (!res.ok) dialog.showErrorBox('AdsBrowser', 'Could not start the profile from the shortcut (HTTP ' + res.status + ').');
+  } catch (e) { log('[desktop] launch-profile failed: ' + e.message); }
+}
+
 function openMain(info) {
   uiOrigin = new URL(info.ui).origin;
   const target = new URL(info.ui);
@@ -114,7 +129,7 @@ function openMain(info) {
   });
   lockNav(mainWin.webContents, () => uiOrigin);
   mainWin.on('page-title-updated', (e) => e.preventDefault());
-  mainWin.once('ready-to-show', () => { mainWin.show(); if (unlockWin && !unlockWin.isDestroyed()) { replacing = true; unlockWin.close(); replacing = false; } });
+  mainWin.once('ready-to-show', () => { mainWin.show(); runPendingLaunch(); if (unlockWin && !unlockWin.isDestroyed()) { replacing = true; unlockWin.close(); replacing = false; } });
   mainWin.on('close', onMainClose);
   mainWin.on('closed', () => { mainWin = null; clearInterval(idleTimer); });
   mainWin.loadURL(target.href);
@@ -265,7 +280,9 @@ function buildMenu() {
 // ---- start ----
 if (!app.requestSingleInstanceLock()) { app.exit(0); }
 else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_e, argv) => {
+    const id = parseLaunchProfile(argv);
+    if (id) { pendingLaunch = id; if (mainWin && !mainWin.isDestroyed() && backend.info) runPendingLaunch(); }
     const w = mainWin && !mainWin.isDestroyed() ? mainWin : unlockWin;
     if (w && !w.isDestroyed()) { if (w.isMinimized()) w.restore(); w.show(); w.focus(); }
   });

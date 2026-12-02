@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { secureRemove } from '../vault/archive.js';
 import { ARGON2_DEFAULT, KdfParamError, decrypt, deriveKey, deriveKeyArgon2id, deriveKeyScryptAsync, encrypt, parseKdfParams, serializeKdfParams } from './crypto.js';
 import type { FingerprintConfig, ProxyConfig } from '../engine/adapter.js';
+import type { FingerprintOverrides } from '../fingerprint/overrides.js';
 import type { AuditSink } from '../features/audit.js';
 import type { StatusStore } from '../features/status.js';
 import { decryptCompat, encryptAad } from './aead.js';
@@ -22,6 +23,8 @@ export interface ProfileData {
   tags: string[];
   notes?: string;
   fingerprint: FingerprintConfig;
+  /** Per-parameter fingerprint overrides (modes/custom values); only non-auto entries are stored. Schema: fingerprint/overrides.ts. */
+  fingerprintOverrides?: FingerprintOverrides;
   proxy?: ProxyConfig;
   /** Admin-managed status label (see StatusStore). */
   status?: string;
@@ -48,6 +51,12 @@ export interface ProfileData {
   windowMode?: WindowMode;
   /** Last proxy check (POST /v1/profiles/:id/proxy-check); never holds credentials. Cleared when the proxy changes. */
   proxyCheck?: ProxyCheckSummary;
+  /** Profile-management metadata (Batch 3). Set only through ProfileStore.setOrganize / recordLaunch, or the /v1 profile-meta routes. */
+  favorite?: boolean;
+  pinned?: boolean;
+  /** Epoch ms of the last successful start and the number of successful starts (recorded quietly, no audit entry per launch). */
+  lastUsedAt?: number;
+  launchCount?: number;
 }
 
 export type WindowMode = 'natural' | 'emulated';
@@ -368,6 +377,23 @@ export class ProfileStore {
       return merged;
     });
     this.audit?.record('profile.update', { profileId: id, fields: Object.keys(clean) });
+    return next;
+  }
+
+  /** Quietly record a successful start (lastUsedAt + launchCount). Never throws; returns false for a missing profile. */
+  recordLaunch(id: string, at: number = Date.now()): boolean {
+    try { this.rawUpdate(id, (d) => ({ ...d, lastUsedAt: at, launchCount: (Number.isInteger(d.launchCount) ? d.launchCount! : 0) + 1 })); return true; }
+    catch { return false; }
+  }
+
+  /** Set favorite / pinned flags (false removes the key). Audited as profile.update. */
+  setOrganize(id: string, flags: { favorite?: boolean; pinned?: boolean }): Profile {
+    const next = this.rawUpdate(id, (d) => {
+      const out = { ...d };
+      for (const k of ['favorite', 'pinned'] as const) if (flags[k] !== undefined) { if (flags[k]) out[k] = true; else delete out[k]; }
+      return out;
+    });
+    this.audit?.record('profile.update', { profileId: id, fields: Object.keys(flags) });
     return next;
   }
 

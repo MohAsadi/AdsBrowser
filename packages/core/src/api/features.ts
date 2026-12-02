@@ -9,6 +9,7 @@ import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { lookup as dnsLookupDefault } from 'node:dns';
 import { isIP } from 'node:net';
 import { mkdir, writeFile } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
 import { basename, isAbsolute, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { LauncherError } from '../launcher/launcher.js';
@@ -37,6 +38,9 @@ import {
   type CdpTransport, type Clock, type Schedule, type TargetInfo,
 } from '../automation/index.js';
 import { ExtensionError } from '../features/extensions.js';
+import { RunManager, type RunHooks, type RunSpec } from './runs.js';
+import type { TabHandle, TabHost, WorkflowResult } from '../automation/workflow.js';
+import type { RobotReport } from '../automation/robot.js';
 import { validateStartPages } from '../features/validate.js';
 
 /** What the feature routes need from a CDP connection (CdpClient satisfies this). */
@@ -45,6 +49,8 @@ export interface CdpLike extends CdpTransport {
   firstPage(): Promise<CdpTransport & { close(): Promise<void> }>;
   getTargets(): Promise<TargetInfo[]>;
   onceClosed?(h: () => void): void;
+  /** Open a new tab (workflow tab steps); optional so fakes without it simply refuse those steps. */
+  createPage?(url?: string): Promise<CdpTransport & { close(closeTarget?: boolean): Promise<void> }>;
 }
 
 export interface FeatureDeps {
@@ -194,12 +200,12 @@ export function createFeatures(deps: FeatureDeps) {
   }
 
   // ---------- robot / workflow (shared with the scheduler) ----------
-  async function doRobot(id: string, input: RobotInput, ext?: AbortSignal) {
+  async function doRobot(id: string, input: RobotInput, ext?: AbortSignal, hooks?: Pick<RunHooks, 'onSite'>): Promise<RobotReport> {
     const { timeoutMs, ...ro } = input;
     return exclusive([id], 'robot', timeoutMs ?? 120_000, ext, (signal) => withBrowser(id, async (c) => {
       const page = await c.firstPage();
       try {
-        const rep = await runCookieRobot(page, { ...ro, signal, sleep: abortSleep(signal) });
+        const rep = await runCookieRobot(page, { ...ro, signal, sleep: abortSleep(signal), ...(hooks?.onSite ? { onSite: hooks.onSite } : {}) });
         if (signal.aborted) rep.aborted = true; // an abort during the last site's dwell is still an abort
         return rep;
       }
@@ -208,29 +214,39 @@ export function createFeatures(deps: FeatureDeps) {
   }
 
   const RESERVED_DEVICE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$) *(\.|$)/i;
-  const confinedWrite = async (p: string, data: Buffer) => {
+  /** Screenshot writer confined to <shotDir>/<root> ("" = the shared legacy folder). `path` is the user's relative path. */
+  const confinedWriter = (root: string, onShot?: RunHooks['onShot']) => async (p: string, data: Buffer) => {
     const rel = p.replace(/\\/g, '/');
     if (!/^\w[\w .-]{0,80}(\/\w[\w .-]{0,80}){0,3}\.(png|jpe?g)$/i.test(rel)) throw new Error('Screenshot path not allowed (use a relative path such as shots/a.png)');
     if (rel.split('/').some((seg) => RESERVED_DEVICE.test(seg.normalize('NFKC')) || /[²³¹]/.test(seg.split('.')[0]) && /^(com|lpt)/i.test(seg))) throw new Error('Screenshot path not allowed');
-    const full = resolve(shotDir, rel);
-    if (!full.startsWith(shotDir + sep)) throw new Error('Screenshot path not allowed');
+    const base = root ? resolve(shotDir, root) : shotDir;
+    const full = resolve(base, rel);
+    if (!full.startsWith(base + sep)) throw new Error('Screenshot path not allowed');
     await mkdir(resolve(full, '..'), { recursive: true });
     await writeFile(full, data);
+    onShot?.({ path: rel, size: data.length, format: /\.png$/i.test(rel) ? 'png' : 'jpeg' });
   };
 
-  async function doWorkflow(id: string, input: WorkflowInput, ext?: AbortSignal) {
+  async function doWorkflow(id: string, input: WorkflowInput, ext?: AbortSignal, hooks?: Partial<RunHooks>, shotRoot = '') {
     return exclusive([id], 'workflow', input.timeoutMs ?? 120_000, ext, (signal) => withBrowser(id, async (c) => {
       const page = await c.firstPage();
+      const tabs: TabHost | undefined = c.createPage ? {
+        open: async (url): Promise<TabHandle> => {
+          const p = await c.createPage!(url);
+          return { page: p, close: () => p.close(true), detach: () => p.close(false) };
+        },
+      } : undefined;
       try {
         return await runWorkflow(page, input.workflow, {
-          signal, vars: input.vars, stepTimeoutMs: input.stepTimeoutMs, maxSteps: 2000, writeFile: confinedWrite, sleep: abortSleep(signal),
+          signal, vars: input.vars, stepTimeoutMs: input.stepTimeoutMs, maxSteps: 2000, sleep: abortSleep(signal), tabs,
+          writeFile: confinedWriter(shotRoot, hooks?.onShot), ...(hooks?.onLog ? { onLog: hooks.onLog } : {}),
         });
       } finally { await page.close().catch(() => undefined); }
     }, signal));
   }
 
   // ---------- sync ----------
-  interface SyncSession { sync: Synchronizer; clients: CdpLike[]; pages: Array<{ close(): Promise<void> }>; ids: string[]; master: string; startedAt: number; lease: { ac: AbortController } }
+  interface SyncSession { sync: Synchronizer; clients: CdpLike[]; pages: Array<{ close(): Promise<void> }>; ids: string[]; master: string; startedAt: number; lease: { ac: AbortController }; texts: Set<string>; rec: ReturnType<RunManager['manual']> }
   let syncSession: SyncSession | undefined;
   let syncStarting = false;
 
@@ -240,6 +256,7 @@ export function createFeatures(deps: FeatureDeps) {
     syncSession = undefined;
     for (const id of s.ids) if (busy.get(id) === s.lease) busy.delete(id);
     await s.sync.stop().catch(() => undefined);
+    s.rec.finish('ok', undefined, { replayed: s.sync.replayed, followers: s.ids.length - 1 });
     await Promise.all(s.pages.map((p) => p.close().catch(() => undefined)));
     await Promise.all(s.clients.map((c) => { openClients.delete(c); return c.close().catch(() => undefined); }));
     return true;
@@ -268,7 +285,8 @@ export function createFeatures(deps: FeatureDeps) {
       }
       const sync = new Synchronizer({ master: members[0]!, followers: members.slice(1) });
       try { await sync.start(); } catch { throw new HttpError(502, 'Browser command failed'); }
-      syncSession = { sync, clients, pages, ids, master, startedAt: Date.now(), lease };
+      const rec = runs.manual('sync', { profileId: master, source: 'api', message: `sync started: 1 master, ${followers.length} follower(s)` });
+      syncSession = { sync, clients, pages, ids, master, startedAt: Date.now(), lease, texts: new Set(), rec };
       clients.forEach((c, i) => c.onceClosed?.(() => {
         if (!syncSession || syncSession.sync !== sync) return;
         if (i === 0) void stopSync(); else sync.removeFollower(ids[i]!);
@@ -281,6 +299,32 @@ export function createFeatures(deps: FeatureDeps) {
     } finally { syncStarting = false; }
   }
 
+  // ---------- run manager (history + async queue; shared by routes, UI, CLI/MCP and the scheduler) ----------
+  const runs = new RunManager({
+    state,
+    execWorkflow: (id, input, signal, hooks, root) => doWorkflow(id, input, signal, hooks, root),
+    execRobot: (id, input, signal, hooks) => doRobot(id, input, signal, hooks),
+    profileName: (id) => store.get(id)?.name,
+    isRunning: (id) => launcher.status(id).running,
+    busyKind: (id) => busy.get(id)?.kind,
+    startProfile: async (id, headless) => {
+      try { await startQueued(() => launcher.start(id, { headless })); }
+      catch (e) { if (e instanceof LauncherError) throw new HttpError(launcherStatus[e.code], `launch failed: ${e.code}`); throw e; }
+      state.record({ profileId: id, action: 'started', user: 'automation', details: { headless } });
+    },
+    stopProfile: async (id) => { if (await launcher.stop(id)) state.record({ profileId: id, action: 'stopped', user: 'automation' }); },
+    removeShots: (root) => { if (/^[0-9a-f-]{36}$/i.test(root)) { try { rmSync(resolve(shotDir, root), { recursive: true, force: true }); } catch { /* best effort */ } } },
+  });
+
+  function syncStatus() {
+    const s = syncSession;
+    if (!s) return { running: false };
+    return {
+      running: true, paused: s.sync.isPaused, master: s.master, followers: s.ids.slice(1), startedAt: s.startedAt, runId: s.rec.run.id,
+      replayed: s.sync.replayed, members: s.ids.map((id) => ({ id, name: store.get(id)?.name, role: id === s.master ? 'master' : 'follower', hasText: s.texts.has(id), connected: id === s.master || s.sync.followerIds.includes(id) })),
+    };
+  }
+
   // ---------- scheduler ----------
   const scheduler = new Scheduler({
     clock: unrefClock,
@@ -290,25 +334,52 @@ export function createFeatures(deps: FeatureDeps) {
     },
   });
 
-  async function runStored(task: StoredTask, signal: AbortSignal): Promise<void> {
+  /** The workflow input of a scheduled task: inline, or the CURRENT version of a saved workflow. */
+  function taskWorkflowInput(task: Extract<StoredTask, { type: 'workflow' }>): WorkflowInput {
+    if (task.workflowId === undefined) return validateWorkflowInput(task.input as O);
+    const wf = state.workflows.get(task.workflowId);
+    if (!wf) throw new HttpError(404, 'The saved workflow was deleted');
+    return validateWorkflowInput({ workflow: { name: wf.name, ...(wf.vars ? { vars: wf.vars } : {}), steps: wf.steps }, ...((task.input ?? {}) as O) });
+  }
+
+  async function runStored(s: StoredSchedule, signal: AbortSignal): Promise<void> {
+    const task = s.task;
     try {
-      if (task.type === 'start') {
-        try { await startQueued(() => launcher.start(task.profileId, { headless: task.headless === true })); }
-        catch (e) { if (e instanceof LauncherError) throw new HttpError(launcherStatus[e.code], `launch failed: ${e.code}`); throw e; }
-        state.record({ profileId: task.profileId, action: 'started', user: 'schedule' });
-      } else if (task.type === 'stop') {
-        abortProfile(task.profileId);
-        if (await launcher.stop(task.profileId)) state.record({ profileId: task.profileId, action: 'stopped', user: 'schedule' });
-      } else if (task.type === 'robot') await doRobot(task.profileId, validateRobot(task.input), signal);
-      else await doWorkflow(task.profileId, validateWorkflowInput(task.input), signal);
+      if (task.type === 'start' || task.type === 'stop') {
+        const m = runs.manual(task.type, { profileId: task.profileId, source: 'schedule', scheduleId: s.id });
+        try {
+          if (task.type === 'start') {
+            try { await startQueued(() => launcher.start(task.profileId, { headless: task.headless === true })); }
+            catch (e) { if (e instanceof LauncherError) throw new HttpError(launcherStatus[e.code], `launch failed: ${e.code}`); throw e; }
+            state.record({ profileId: task.profileId, action: 'started', user: 'schedule' });
+          } else {
+            abortProfile(task.profileId);
+            if (await launcher.stop(task.profileId)) state.record({ profileId: task.profileId, action: 'stopped', user: 'schedule' });
+          }
+          m.finish('ok');
+        } catch (e) { m.finish('error', e instanceof HttpError ? e.message : 'Task failed'); throw e; }
+        return;
+      }
+      const spec: RunSpec = {
+        kind: task.type, profileId: task.profileId, source: 'schedule', scheduleId: s.id,
+        autoStart: task.autoStart === true, headless: task.headless === true, stopAfter: task.stopAfter === true,
+        ...(task.type === 'robot' ? { robot: validateRobot(task.input) } : (() => {
+          const input = taskWorkflowInput(task);
+          const wf = task.workflowId ? state.workflows.get(task.workflowId) : undefined;
+          return { workflow: { input, ...(wf ? { id: wf.id, name: wf.name } : {}) } };
+        })()),
+      };
+      const { run } = await runs.runNow(spec, signal);
+      if (run.status === 'error') throw new HttpError(run.errorCode ?? 500, run.error ?? 'Task failed');
     } catch (e) { throw new Error(e instanceof HttpError ? e.message : 'Task failed'); }
   }
 
   function arm(s: StoredSchedule) {
-    scheduler.add({ id: s.id, schedule: s.schedule, task: ({ signal }) => runStored(s.task, signal) });
+    scheduler.add({ id: s.id, schedule: s.schedule, task: ({ signal }) => runStored(s, signal) });
   }
   for (const s of [...state.schedules.values()]) {
     try {
+      if (s.enabled === false) continue; // paused schedules stay stored but are not armed
       // A one-off job whose time already passed (e.g. while the app was closed) is dropped, never run late.
       if (s.schedule.kind === 'once' && s.schedule.at <= Date.now()) throw new Error('missed');
       arm(s);
@@ -588,8 +659,13 @@ export function createFeatures(deps: FeatureDeps) {
     // Abort when the HTTP client goes away before we have answered.
     const gone = new AbortController();
     res.on('close', () => { if (!res.writableFinished) gone.abort(); });
-    const report = kind === 'robot' ? await doRobot(id, input as RobotInput, gone.signal) : await doWorkflow(id, input as WorkflowInput, gone.signal);
-    send(res, 200, report);
+    // Recorded in the run history like every other run (legacy blocking API: no auto-start, same errors as before).
+    const spec: RunSpec = kind === 'robot'
+      ? { kind: 'robot', profileId: id, source: 'api', robot: input as RobotInput }
+      : { kind: 'workflow', profileId: id, source: 'api', workflow: { input: input as WorkflowInput } };
+    const { raw, err } = await runs.runNow(spec, gone.signal);
+    if (err) throw err;
+    send(res, 200, raw);
   }
 
   async function bundleExport(req: IncomingMessage, res: ServerResponse) {
@@ -774,21 +850,44 @@ export function createFeatures(deps: FeatureDeps) {
     let task: StoredTask;
     if (type === 'start') { exact(rest, ['headless'], 'task'); task = { type, profileId, headless: bool(rest, 'headless') === true }; }
     else if (type === 'stop') { exact(rest, [], 'task'); task = { type, profileId }; }
-    else if (type === 'robot') task = { type, profileId, input: validateRobot(rest) as unknown as Record<string, unknown> };
-    else task = { type, profileId, input: validateWorkflowInput(rest) as unknown as Record<string, unknown> };
-    return { id: randomUUID(), name: str(b, 'name', { optional: true, max: 100 }), schedule, task, createdAt: Date.now() };
+    else {
+      // run options live next to the robot/workflow input in the task body
+      const { autoStart, headless, stopAfter, workflowId, ...inputBody } = rest;
+      const opt = { autoStart: bool(rest, 'autoStart') === true, headless: bool(rest, 'headless') === true, stopAfter: bool(rest, 'stopAfter') === true };
+      if (type === 'robot') {
+        if (workflowId !== undefined) bad('workflowId is only valid for workflow tasks');
+        task = { type, profileId, input: validateRobot(inputBody) as unknown as Record<string, unknown>, ...opt };
+      } else if (workflowId !== undefined) {
+        const wid = str(rest, 'workflowId', { min: 1, max: 100 })!;
+        const wf = state.workflows.get(wid);
+        if (!wf) throw new HttpError(404, 'No such workflow');
+        if (inputBody.workflow !== undefined) bad('Provide either workflow or workflowId');
+        // validate the extras (vars/timeouts) against the saved workflow
+        const checked = validateWorkflowInput({ workflow: { name: wf.name, ...(wf.vars ? { vars: wf.vars } : {}), steps: wf.steps }, ...inputBody });
+        task = { type, profileId, workflowId: wid, input: { ...(checked.vars ? { vars: checked.vars } : {}), ...(checked.stepTimeoutMs ? { stepTimeoutMs: checked.stepTimeoutMs } : {}), ...(checked.timeoutMs ? { timeoutMs: checked.timeoutMs } : {}) }, ...opt };
+      } else task = { type, profileId, input: validateWorkflowInput(inputBody) as unknown as Record<string, unknown>, ...opt };
+    }
+    return { id: randomUUID(), name: str(b, 'name', { optional: true, max: 100 }), schedule, task, createdAt: Date.now(), enabled: true };
   }
 
   function scheduleView(s: StoredSchedule) {
     const live = scheduler.list().find((j) => j.id === s.id);
+    const last = runs.lastForSchedule(s.id);
+    const t = s.task;
     return {
-      id: s.id, name: s.name, schedule: s.schedule, task: { type: s.task.type, profileId: s.task.profileId },
-      nextRunAt: live?.nextRunAt, running: live?.running ?? false,
+      id: s.id, name: s.name, schedule: s.schedule, task: { type: t.type, profileId: t.profileId },
+      profileName: store.get(t.profileId)?.name,
+      enabled: s.enabled !== false,
+      ...('workflowId' in t && t.workflowId ? { workflowId: t.workflowId, workflowName: state.workflows.get(t.workflowId)?.name } : {}),
+      ...(t.type === 'robot' || t.type === 'workflow' ? { options: { autoStart: t.autoStart === true, headless: t.headless === true, stopAfter: t.stopAfter === true } } : {}),
+      nextRunAt: s.enabled === false ? undefined : live?.nextRunAt, running: live?.running ?? false,
       lastRuns: scheduler.history.filter((r) => r.jobId === s.id).slice(-5),
+      // survives restarts (derived from the persisted run history)
+      lastRun: last ? { runId: last.id, status: last.status, at: last.finishedAt ?? last.createdAt, durationMs: last.durationMs, error: last.error } : undefined,
     };
   }
 
-  async function schedulesRoute(req: IncomingMessage, res: ServerResponse, method: string, id: string | undefined) {
+  async function schedulesRoute(req: IncomingMessage, res: ServerResponse, method: string, id: string | undefined, action?: string) {
     if (!id) {
       if (method === 'GET') return send(res, 200, { schedules: [...state.schedules.values()].map(scheduleView) });
       if (method === 'POST') {
@@ -802,10 +901,43 @@ export function createFeatures(deps: FeatureDeps) {
       }
       throw new HttpError(405, 'Method not allowed');
     }
-    if (method !== 'DELETE') throw new HttpError(405, 'Method not allowed');
-    if (!state.schedules.delete(id)) throw new HttpError(404, 'No such schedule');
-    scheduler.remove(id); state.touch();
-    send(res, 200, { ok: true });
+    const s = state.schedules.get(id);
+    if (action === undefined) {
+      if (method === 'GET') { if (!s) throw new HttpError(404, 'No such schedule'); return send(res, 200, scheduleView(s)); }
+      if (method === 'PATCH') {
+        if (!s) throw new HttpError(404, 'No such schedule');
+        const b = await needBody(req); exact(b, ['name', 'enabled'], 'body');
+        if (b.name !== undefined) s.name = str(b, 'name', { max: 100 });
+        const en = bool(b, 'enabled');
+        if (en !== undefined) setScheduleEnabled(s, en);
+        state.touch();
+        return send(res, 200, scheduleView(s));
+      }
+      if (method !== 'DELETE') throw new HttpError(405, 'Method not allowed');
+      if (!state.schedules.delete(id)) throw new HttpError(404, 'No such schedule');
+      scheduler.remove(id); state.touch();
+      return send(res, 200, { ok: true });
+    }
+    if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+    if (!s) throw new HttpError(404, 'No such schedule');
+    await readBody(req);
+    if (action === 'pause') { setScheduleEnabled(s, false); state.touch(); return send(res, 200, scheduleView(s)); }
+    if (action === 'resume') { setScheduleEnabled(s, true); state.touch(); return send(res, 200, scheduleView(s)); }
+    if (action === 'run') {
+      if (scheduler.list().find((j) => j.id === id)?.running) throw new HttpError(409, 'The schedule is already running');
+      // run in the background; the outcome lands in the run history (and lastRun)
+      void runStored(s, new AbortController().signal).catch(() => undefined);
+      return send(res, 202, { ok: true });
+    }
+    throw new HttpError(404, 'Not found');
+  }
+
+  function setScheduleEnabled(s: StoredSchedule, enabled: boolean) {
+    if (enabled === (s.enabled !== false)) return;
+    if (!enabled) { scheduler.remove(s.id); s.enabled = false; return; }
+    if (s.schedule.kind === 'once' && s.schedule.at <= Date.now()) throw new HttpError(409, 'The scheduled time has already passed');
+    try { arm(s); } catch { bad('Invalid schedule'); }
+    s.enabled = true;
   }
 
   // ---------- quick / password ----------
@@ -1142,14 +1274,14 @@ export function createFeatures(deps: FeatureDeps) {
       }
       case 'import-bundle': if (n !== 1) return false; if (method !== 'POST') throw new HttpError(405, 'Method not allowed'); await bundleImport(req, res); return true;
       case 'layout': if (n !== 2 || r2 !== 'tile') return false; if (method !== 'POST') throw new HttpError(405, 'Method not allowed'); await layoutRoute(req, res); return true;
-      case 'schedules': if (n > 2) return false; await schedulesRoute(req, res, method, r2); return true;
+      case 'schedules': if (n > 3) return false; await schedulesRoute(req, res, method, r2, r3); return true;
       case 'statuses': if (n > 2) return false; await statusesRoute(req, res, method, r2); return true;
       case 'extensions': if (n > 3) return false; await extensionsRoute(req, res, method, r2, r3); return true;
       case 'settings': if (n !== 1) return false; await settingsRoute(req, res, method); return true;
       case 'rotations': if (n > 2) return false; await rotationsRoute(req, res, method, r2); return true;
       case 'audit': if (n !== 1) return false; auditRoute(res, method, url); return true;
       case 'sync': {
-        if (n === 1 && method === 'GET') { send(res, 200, syncSession ? { running: true, master: syncSession.master, followers: syncSession.ids.slice(1), startedAt: syncSession.startedAt } : { running: false }); return true; }
+        if (n === 1 && method === 'GET') { send(res, 200, syncStatus()); return true; }
         if (n !== 2) return false;
         if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
         if (r2 === 'start') {
@@ -1161,6 +1293,37 @@ export function createFeatures(deps: FeatureDeps) {
           send(res, 200, { ok: true, master, followers }); return true;
         }
         if (r2 === 'stop') { await readBody(req); send(res, 200, { ok: true, wasRunning: await stopSync() }); return true; }
+        if (r2 === 'pause' || r2 === 'resume') {
+          await readBody(req);
+          const s = syncSession; if (!s) throw new HttpError(409, 'No sync session is running');
+          if (r2 === 'pause') s.sync.pause(); else s.sync.resume();
+          s.rec.log(r2 === 'pause' ? 'paused' : 'resumed');
+          send(res, 200, syncStatus()); return true;
+        }
+        if (r2 === 'text') {
+          const b = await needBody(req); exact(b, ['profileId', 'text'], 'body');
+          const s = syncSession; if (!s) throw new HttpError(409, 'No sync session is running');
+          const pid = str(b, 'profileId', { min: 1, max: 100 })!;
+          if (!s.ids.includes(pid)) throw new HttpError(404, 'That profile is not part of the sync session');
+          const text = str(b, 'text', { max: 1000 })!;
+          s.sync.setText(pid, text);
+          if (text) s.texts.add(pid); else s.texts.delete(pid);
+          send(res, 200, syncStatus()); return true;
+        }
+        if (r2 === 'type' || r2 === 'broadcast') {
+          const b = await needBody(req); exact(b, r2 === 'type' ? ['includeMaster', 'humanize'] : ['text'], 'body');
+          const s = syncSession; if (!s) throw new HttpError(409, 'No sync session is running');
+          // typing is slow with humanize on: the call returns when every window has finished
+          if (r2 === 'type') {
+            s.rec.log(`typed designated text into ${s.texts.size} window(s)`);
+            await s.sync.typeDesignated({ includeMaster: bool(b, 'includeMaster') === true, humanize: bool(b, 'humanize') });
+          } else {
+            const text = str(b, 'text', { min: 1, max: 1000 })!;
+            s.rec.log(`broadcast ${text.length} character(s) to ${s.ids.length - 1} follower(s)`);
+            await s.sync.broadcastText(text);
+          }
+          send(res, 200, { ok: true }); return true;
+        }
         return false;
       }
       case 'profiles': {
@@ -1201,7 +1364,10 @@ export function createFeatures(deps: FeatureDeps) {
   return {
     handle, record: rec, throttle, failedPassword: failed, clearFailures: clearFails, abortProfile,
     profileDeps, state, startQueued, sweepTrash, settings: effective,
+    /** Automation plug-in (api/ext-automation.ts): run history + queue, screenshot folder. */
+    runs, shotDir, busyKind: (id: string) => busy.get(id)?.kind,
     async close() {
+      runs.abortAll();
       scheduler.stop();
       if (sweepTimer) clearInterval(sweepTimer);
       for (const sch of rotSched.values()) sch.stop();

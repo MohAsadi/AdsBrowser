@@ -16,3 +16,5 @@ export type {
   WebglProfile,
   NoiseSeeds,
 } from './types.js';
+export { resolveEffectiveFingerprint, checkCoherence, parseOverridePatch, parseStoredOverrides, mergeOverrides, buildEffectiveReport, rerollPatch, reapplyCustomLocale, OverrideError, OVERRIDE_KEYS, REROLL_SURFACES } from './overrides.js';
+export type { FingerprintOverrides, NotApplied, Problem, CoherenceReport, RerollSurface, EffectiveParam } from './overrides.js';

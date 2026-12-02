@@ -1,0 +1,45 @@
+/* Automation view (workflows, robot, synchronizer, schedules, runs). Same-origin stylesheet: no inline styles anywhere. */
+.automation .autotitle { margin: 0 0 10px; font-size: 20px; }
+.autotabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 14px; }
+.autotab { background: transparent; border: 0; border-bottom: 3px solid transparent; border-radius: 0; padding: 8px 14px; font-weight: 600; color: var(--muted); cursor: pointer; }
+.autotab:hover { color: var(--fg); background: var(--panel2); }
+.autotab[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+
+.automation label.inline { flex-direction: row; align-items: center; }
+.automation .af { display: flex; flex-direction: column; gap: 4px; min-width: 160px; }
+.automation .af > span:first-child { font-weight: 600; font-size: 13px; }
+.automation .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+.automation h3 { margin: 10px 0 4px; font-size: 14px; }
+.automation textarea.mono, .automation textarea { width: 100%; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+.automation .runopts { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+
+.picker { display: flex; flex-direction: column; gap: 6px; }
+.picklist { max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); padding: 4px; }
+.pickrow { display: flex; flex-direction: row; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 6px; cursor: pointer; }
+.pickrow:hover { background: var(--accent-soft); }
+
+/* step editor */
+.stepeditor { display: flex; flex-direction: column; gap: 8px; }
+.step { border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 8px; background: var(--panel); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.step.advanced { border-left-color: var(--warn); }
+.step.haserr { border-color: var(--danger); border-left-color: var(--danger); background: var(--danger-soft); }
+.stephead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.stephead .idx { font: 12px ui-monospace, Consolas, monospace; color: var(--muted); background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 0 6px; }
+.stephead .sum { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40ch; }
+.stepbody { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 14px; }
+.stepbody .more { grid-column: 1 / -1; }
+.substeps { margin-left: 10px; padding-left: 10px; border-left: 2px dashed var(--line); display: flex; flex-direction: column; gap: 6px; }
+.palette { display: flex; gap: 8px; align-items: center; }
+.palette.nested { margin-top: 2px; }
+.warn-box { background: var(--warn-soft); color: var(--warn); border-radius: 6px; padding: 6px 8px; margin: 0; font-size: 13px; }
+.varrows { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; }
+.varrow { display: grid; grid-template-columns: 1fr 2fr auto; gap: 6px; }
+
+/* runs */
+.monitor { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 8px; }
+.rundetail { display: flex; flex-direction: column; gap: 6px; }
+.shots { display: flex; flex-wrap: wrap; gap: 12px; }
+.shots figure { margin: 0; max-width: 320px; }
+.shots figcaption { font-size: 12px; color: var(--muted); }
+canvas.shot { max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--panel2); }
+.automation progress { width: 120px; height: 10px; }

@@ -71,19 +71,20 @@ export async function stopProfile(p) {
   state.busy.delete(p.id);
   await load();
 }
-export async function duplicate(p) {
+/** Server-side duplicate: copies the real proxy credentials, start pages, bookmarks, extensions, status, tags, notes and folder; new fingerprint seed. */
+export async function duplicate(p, opts) {
   try {
-    const body = { name: p.name + ' (copy)', tags: p.tags || [], notes: p.notes || '' };
-    if (p.group) body.group = p.group;
-    if (p.color) body.color = p.color;
-    if (p.windowMode) body.windowMode = p.windowMode;
-    if (p.proxy) body.proxy = p.proxy;
-    if (p.fingerprint && p.fingerprint.preset) body.preset = p.fingerprint.preset;
-    else body.fingerprint = { seed: crypto.getRandomValues(new Uint32Array(1))[0], os: (p.fingerprint && p.fingerprint.os) || 'windows' };
-    await api('POST', '/profiles', body);
+    const r = await api('POST', `/profiles/${enc(p.id)}/duplicate`, opts || {});
     await load();
-    toast('ok', 'Profile duplicated', 'The copy gets a new fingerprint seed. Proxy passwords are not copied if the server does not return them.');
-  } catch (e) { toast('err', 'Could not duplicate', e.message); }
+    const n = (r.profiles || []).length;
+    toast('ok', n > 1 ? `Created ${n} copies` : 'Profile duplicated', 'The copy has a new fingerprint seed; the proxy login was copied on the server.');
+    return r.profiles || [];
+  } catch (e) { toast('err', 'Could not duplicate', e.message); return []; }
+}
+/** Star / pin toggle (POST /profiles/:id/meta). */
+export async function setFlag(p, flag, value) {
+  try { await api('POST', `/profiles/${enc(p.id)}/meta`, { [flag]: value }); p[flag] = value; await load(); }
+  catch (e) { toast('err', 'Could not update', e.message); }
 }
 // ---------- quick profile ----------
 export async function quick() {

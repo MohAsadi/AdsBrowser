@@ -195,6 +195,7 @@ export class Synchronizer {
   }
 
   get isRunning() { return this.running; }
+  get isPaused() { return this.paused; }
   get followerIds() { return this.followers.map((f) => f.id); }
 
   async start(): Promise<void> {

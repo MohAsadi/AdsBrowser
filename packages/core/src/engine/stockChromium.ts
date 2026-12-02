@@ -34,7 +34,7 @@ export class StockChromiumAdapter implements EngineAdapter {
       '--remote-allow-origins=http://127.0.0.1',
       '--no-first-run', '--no-default-browser-check', '--disable-sync',
     ];
-    if (fp.languages?.length) args.push(`--lang=${fp.languages[0]}`);
+    if (fp.languages?.length && (fp as { modes?: Record<string, string> }).modes?.languages !== 'real') args.push(`--lang=${fp.languages[0]}`);
     args.push(...geometryLaunchArgs(fp as Parameters<typeof geometryLaunchArgs>[0], spec.headless, spec.windowMode)); // real window/display geometry from the first frame
     if (spec.headless) args.push('--headless=new');
     if (spec.proxy) args.push(`--proxy-server=${spec.proxy.type}://${spec.proxy.host}:${spec.proxy.port}`);

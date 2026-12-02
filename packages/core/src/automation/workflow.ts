@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import { waitForEvent, type CdpTransport } from './cdp.js';
 import { defaultSleep, typeHuman, type Rng, type Sleep } from './human.js';
 import { isSafeNavUrl } from './sync.js';
+import { lintSteps, NAMED_KEYS } from './steps.js';
 
 type Common = { id?: string; /** Per-step timeout in ms (leaf steps). */ timeoutMs?: number; continueOnError?: boolean };
 export type WorkflowStep = Common & (
@@ -17,6 +18,18 @@ export type WorkflowStep = Common & (
   | { type: 'loop'; count: number | string; steps: WorkflowStep[]; indexVar?: string }
   | { type: 'if'; selector: string; then: WorkflowStep[]; else?: WorkflowStep[] }
   | { type: 'setVar'; name: string; value: string | number | boolean }
+  | { type: 'pressKey'; key: string; selector?: string }
+  | { type: 'selectOption'; selector: string; value: string; by?: 'value' | 'label' }
+  | { type: 'hover'; selector: string }
+  | { type: 'goBack' } | { type: 'goForward' } | { type: 'reload' }
+  | { type: 'waitLoad' }
+  | { type: 'waitUrl'; contains: string }
+  | { type: 'openTab'; url?: string } | { type: 'switchTab'; index: number } | { type: 'closeTab' }
+  | { type: 'extract'; selector: string; attr?: string; saveAs: string }
+  | { type: 'randomDelay'; minMs: number; maxMs: number }
+  | { type: 'elementScreenshot'; selector: string; path: string; format?: 'png' | 'jpeg' }
+  | { type: 'setCookie'; name: string; value: string; url?: string; path?: string; secure?: boolean; httpOnly?: boolean; expiresInSec?: number }
+  | { type: 'clearCookies' }
 );
 
 export interface Workflow { name?: string; vars?: Record<string, unknown>; steps: WorkflowStep[] }
@@ -26,7 +39,13 @@ export interface StepLog { ts: number; path: string; type: string; status: 'ok' 
 export interface WorkflowResult {
   ok: boolean; aborted: boolean; error?: string; failedPath?: string;
   vars: Record<string, unknown>; logs: StepLog[]; durationMs: number;
+  /** Variables written by extract/evaluate(saveAs) steps (the data a run produces). */
+  outputs: string[];
 }
+
+/** Browser-level capability for the tab steps; page targets only. */
+export interface TabHandle { page: CdpTransport; /** Close the tab itself. */ close(): Promise<void>; /** Release the session, leave the tab open. */ detach(): Promise<void> }
+export interface TabHost { open(url: string): Promise<TabHandle> }
 
 export interface WorkflowRunOptions {
   signal?: AbortSignal;
@@ -48,37 +67,19 @@ export interface WorkflowRunOptions {
   maxScreenshots?: number;
   /** Max bytes of a single screenshot (default 10 MiB). */
   maxScreenshotBytes?: number;
+  /** Needed by openTab/switchTab/closeTab. */
+  tabs?: TabHost;
 }
 
 export class WorkflowError extends Error { constructor(msg: string) { super(msg); this.name = 'WorkflowError'; } }
 export class WorkflowAbortedError extends WorkflowError { constructor() { super('Workflow aborted'); this.name = 'WorkflowAbortedError'; } }
 export class WorkflowTimeoutError extends WorkflowError { constructor(readonly ms: number) { super(`Step timed out after ${ms}ms`); this.name = 'WorkflowTimeoutError'; } }
 
-const STEP_TYPES = ['navigate', 'click', 'type', 'wait', 'scroll', 'evaluate', 'screenshot', 'loop', 'if', 'setVar'];
-
-/** Structural validation of a (possibly untrusted JSON) workflow. Throws WorkflowError. */
+/** Structural validation of a (possibly untrusted JSON) workflow. Throws WorkflowError (first problem, with its step path). */
 export function validateWorkflow(w: unknown): Workflow {
-  const check = (steps: unknown, where: string) => {
-    if (!Array.isArray(steps)) throw new WorkflowError(`${where}: steps must be an array`);
-    steps.forEach((s: any, i) => {
-      const p = `${where}[${i}]`;
-      if (!s || typeof s !== 'object' || !STEP_TYPES.includes(s.type)) throw new WorkflowError(`${p}: unknown step type ${JSON.stringify(s?.type)}`);
-      const need = (k: string) => { if (s[k] === undefined) throw new WorkflowError(`${p} (${s.type}): missing "${k}"`); };
-      switch (s.type) {
-        case 'navigate': need('url'); break;
-        case 'click': need('selector'); break;
-        case 'type': need('selector'); need('text'); break;
-        case 'wait': if (s.ms === undefined && s.selector === undefined) throw new WorkflowError(`${p} (wait): needs "ms" or "selector"`); break;
-        case 'evaluate': need('expression'); break;
-        case 'screenshot': need('path'); break;
-        case 'setVar': need('name'); need('value'); break;
-        case 'loop': need('count'); check(s.steps, `${p}.steps`); break;
-        case 'if': need('selector'); check(s.then, `${p}.then`); if (s.else !== undefined) check(s.else, `${p}.else`); break;
-      }
-    });
-  };
   if (!w || typeof w !== 'object') throw new WorkflowError('Workflow must be an object');
-  check((w as Workflow).steps, 'steps');
+  const errs = lintSteps((w as Workflow).steps, { strictKeys: false, maxSteps: 1_000_000, maxDepth: 1000 });
+  if (errs.length) throw new WorkflowError(`steps[${errs[0]!.path}]: ${errs[0]!.message}`);
   return w as Workflow;
 }
 
@@ -122,7 +123,25 @@ async function guarded<T>(ms: number, parent: AbortSignal | undefined, fn: (sign
   }
 }
 
+/** Origin + path only: query strings and fragments often carry tokens. */
+export function redactUrl(u: string): string {
+  try {
+    const x = new URL(u);
+    if (x.protocol === 'about:') return u;
+    return x.username || x.password ? `${x.origin}${x.pathname}` : (u.split(/[?#]/, 1)[0] ?? '');
+  } catch { return '(url)'; }
+}
+
+const KEY_CODES: Record<string, number> = {
+  Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, Space: 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+  Home: 36, End: 35, PageUp: 33, PageDown: 34,
+};
+const MAX_TABS = 10;
+
 class Runner {
+  page: CdpTransport;
+  tabs: Array<{ page: CdpTransport; handle?: TabHandle }>;
+  outputs = new Set<string>();
   logs: StepLog[] = [];
   vars: Record<string, unknown>;
   executed = 0;
@@ -130,7 +149,9 @@ class Runner {
   private loopFactor = 1;
   private sleep: Sleep;
   private now: () => number;
-  constructor(readonly page: CdpTransport, readonly o: WorkflowRunOptions) {
+  constructor(page: CdpTransport, readonly o: WorkflowRunOptions) {
+    this.page = page;
+    this.tabs = [{ page }];
     this.vars = { ...(o.vars ?? {}) };
     this.sleep = o.sleep ?? defaultSleep;
     this.now = o.now ?? Date.now;
@@ -202,6 +223,56 @@ class Runner {
     return r?.result?.value;
   }
 
+  /** Like eval but returns undefined instead of throwing (the page may be mid-navigation). */
+  private async evalSafe(expression: string): Promise<any> {
+    try { return await this.eval(expression); } catch { return undefined; }
+  }
+
+  private async pollUntil(check: () => Promise<boolean>, signal: AbortSignal): Promise<void> {
+    while (!(await check())) {
+      if (signal.aborted) throw new WorkflowAbortedError();
+      await (this.o.sleep ?? defaultSleep)(this.o.pollMs ?? 100);
+      await yieldTurn();
+    }
+  }
+
+  /**
+   * After a history navigation: back/forward-cache restores never fire Page.loadEventFired, so settle on EITHER that event or
+   * "address changed and readyState complete" (polled). Never an error on timeout. Everything is torn down when one wins.
+   */
+  private async settleAfterNav(page: CdpTransport, prev: unknown, signal: AbortSignal): Promise<void> {
+    const timeout = this.o.loadTimeoutMs ?? 15000;
+    const local = new AbortController();
+    const onParent = () => local.abort();
+    signal.addEventListener('abort', onParent, { once: true });
+    const loaded = waitForEvent(page, 'Page.loadEventFired', { timeoutMs: timeout, signal: local.signal }).then(() => true, () => false);
+    const polled = (async () => {
+      const end = this.now() + timeout;
+      while (!local.signal.aborted && this.now() < end) {
+        const href = await this.evalSafe('location.href');
+        if (href !== undefined && href !== prev && (await this.evalSafe('document.readyState')) === 'complete') return true;
+        await (this.o.sleep ?? defaultSleep)(this.o.pollMs ?? 100);
+        await yieldTurn();
+      }
+      return false;
+    })();
+    try { await Promise.race([loaded, polled]); }
+    finally { local.abort(); signal.removeEventListener('abort', onParent); await polled.catch(() => undefined); }
+  }
+
+  private takeShot() {
+    if (++this.screenshots > (this.o.maxScreenshots ?? 20)) throw new WorkflowError(`too many screenshots (max ${this.o.maxScreenshots ?? 20} per run)`);
+  }
+
+  private async saveShot(path: string, r: any) {
+    const b64 = String(r?.data ?? '');
+    const limit = this.o.maxScreenshotBytes ?? 10 * 1024 * 1024;
+    if (b64.length > Math.ceil(limit / 3) * 4) throw new WorkflowError('screenshot too large');
+    const data = Buffer.from(b64, 'base64');
+    const write = this.o.writeFile ?? (async (p, d) => { await mkdir(dirname(p), { recursive: true }); await fsWriteFile(p, d); });
+    await write(path, data);
+  }
+
   private exists(selector: string): Promise<boolean> {
     return this.eval(`!!document.querySelector(${JSON.stringify(selector)})`).then(Boolean);
   }
@@ -216,7 +287,7 @@ class Runner {
         const r = await page.send('Page.navigate', { url });
         if (r?.errorText) throw new WorkflowError(`Navigation failed: ${r.errorText}`);
         await loaded;
-        return url;
+        return redactUrl(url);
       }
       case 'click': {
         const sel = this.t(step.selector);
@@ -257,20 +328,146 @@ class Runner {
       }
       case 'evaluate': {
         const v = await this.eval(this.t(step.expression), true);
-        if (step.saveAs) this.vars[step.saveAs] = v;
+        if (step.saveAs) { this.vars[step.saveAs] = v; this.outputs.add(step.saveAs); }
         return;
       }
       case 'screenshot': {
         const path = this.t(step.path);
-        if (++this.screenshots > (this.o.maxScreenshots ?? 20)) throw new WorkflowError(`too many screenshots (max ${this.o.maxScreenshots ?? 20} per run)`);
+        this.takeShot();
         const r = await page.send('Page.captureScreenshot', { format: step.format ?? 'png' });
-        const b64 = String(r?.data ?? '');
-        const limit = this.o.maxScreenshotBytes ?? 10 * 1024 * 1024;
-        if (b64.length > Math.ceil(limit / 3) * 4) throw new WorkflowError('screenshot too large');
-        const data = Buffer.from(b64, 'base64');
-        const write = this.o.writeFile ?? (async (p, d) => { await mkdir(dirname(p), { recursive: true }); await fsWriteFile(p, d); });
-        await write(path, data);
+        await this.saveShot(path, r);
         return path;
+      }
+      case 'elementScreenshot': {
+        const path = this.t(step.path), sel = this.t(step.selector);
+        this.takeShot();
+        const box = await this.eval(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; e.scrollIntoView({block:'center'}); const r = e.getBoundingClientRect(); return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height }; })()`);
+        if (!box) throw new WorkflowError(`Element not found: ${sel}`);
+        if (!(box.width > 0 && box.height > 0)) throw new WorkflowError('Element has no size');
+        const clip = { x: Math.max(0, box.x), y: Math.max(0, box.y), width: Math.min(8000, box.width), height: Math.min(8000, box.height), scale: 1 };
+        const r = await page.send('Page.captureScreenshot', { format: step.format ?? 'png', clip, captureBeyondViewport: true });
+        await this.saveShot(path, r);
+        return path;
+      }
+      case 'pressKey': {
+        const key = step.key;
+        if (!(NAMED_KEYS as readonly string[]).includes(key) && !/^[A-Za-z0-9]$/.test(key)) throw new WorkflowError('Unsupported key');
+        if (step.selector !== undefined && step.selector !== '') {
+          const sel = this.t(step.selector);
+          const ok = await this.eval(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return false; e.focus(); return true; })()`);
+          if (!ok) throw new WorkflowError(`Element not found: ${sel}`);
+        }
+        const vk = KEY_CODES[key] ?? key.toUpperCase().charCodeAt(0);
+        const text = key === 'Enter' ? '\r' : key === 'Space' ? ' ' : key.length === 1 ? key : undefined;
+        const base = { key: key === 'Space' ? ' ' : key, code: key.length === 1 ? (/[0-9]/.test(key) ? `Digit${key}` : `Key${key.toUpperCase()}`) : key, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk };
+        await page.send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...base, ...(text ? { text } : {}) });
+        await page.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+        return key;
+      }
+      case 'selectOption': {
+        const sel = this.t(step.selector), val = this.t(step.value);
+        const r = await this.eval(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return 'notfound'; if (e.tagName !== 'SELECT') return 'notselect'; const v = ${JSON.stringify(val)}; const byLabel = ${step.by === 'label'}; const o = Array.from(e.options).find((x) => byLabel ? (x.label === v || x.text.trim() === v) : x.value === v); if (!o) return 'nooption'; e.value = o.value; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); return 'ok'; })()`);
+        if (r === 'notfound') throw new WorkflowError(`Element not found: ${sel}`);
+        if (r === 'notselect') throw new WorkflowError('Element is not a <select>');
+        if (r === 'nooption') throw new WorkflowError('No such option');
+        return sel;
+      }
+      case 'hover': {
+        const sel = this.t(step.selector);
+        const pt = await this.eval(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; e.scrollIntoView({block:'center'}); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+        if (!pt) throw new WorkflowError(`Element not found: ${sel}`);
+        await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y });
+        return sel;
+      }
+      case 'goBack': case 'goForward': {
+        await page.send('Page.enable');
+        const h = await page.send('Page.getNavigationHistory');
+        const to = (h?.currentIndex ?? 0) + (step.type === 'goBack' ? -1 : 1);
+        const entry = h?.entries?.[to];
+        if (!entry) throw new WorkflowError(step.type === 'goBack' ? 'No page to go back to' : 'No page to go forward to');
+        const prev = await this.evalSafe('location.href');
+        const done = this.settleAfterNav(page, prev, signal);
+        await page.send('Page.navigateToHistoryEntry', { entryId: entry.id });
+        await done;
+        return;
+      }
+      case 'reload': {
+        await page.send('Page.enable');
+        const loaded = waitForEvent(page, 'Page.loadEventFired', { timeoutMs: this.o.loadTimeoutMs ?? 15000, signal }).catch(() => undefined);
+        await page.send('Page.reload', {});
+        await loaded;
+        return;
+      }
+      case 'waitLoad': {
+        await this.pollUntil(async () => (await this.evalSafe('document.readyState')) === 'complete', signal);
+        return;
+      }
+      case 'waitUrl': {
+        const part = this.t(step.contains);
+        await this.pollUntil(async () => { const u = await this.evalSafe('location.href'); return typeof u === 'string' && u.includes(part); }, signal);
+        return;
+      }
+      case 'openTab': {
+        if (!this.o.tabs) throw new WorkflowError('Tabs are not available in this run');
+        if (this.tabs.length >= MAX_TABS) throw new WorkflowError(`too many tabs (max ${MAX_TABS})`);
+        const url = assertSafeUrl(step.url === undefined || step.url === '' ? 'about:blank' : this.t(step.url));
+        const h = await this.o.tabs.open(url);
+        this.tabs.push({ page: h.page, handle: h });
+        this.page = h.page;
+        await h.page.send('Page.enable');
+        return `tab ${this.tabs.length - 1}`;
+      }
+      case 'switchTab': {
+        const t = this.tabs[step.index];
+        if (!t) throw new WorkflowError(`No tab ${step.index} (this run has ${this.tabs.length})`);
+        this.page = t.page;
+        await t.page.send('Page.bringToFront').catch(() => undefined);
+        return `tab ${step.index}`;
+      }
+      case 'closeTab': {
+        const i = this.tabs.findIndex((x) => x.page === this.page);
+        const cur = this.tabs[i];
+        if (!cur?.handle) throw new WorkflowError('Only tabs opened by this run can be closed');
+        await cur.handle.close().catch(() => undefined);
+        this.tabs.splice(i, 1);
+        this.page = this.tabs[Math.max(0, i - 1)]!.page;
+        await this.page.send('Page.bringToFront').catch(() => undefined);
+        return `tab ${Math.max(0, i - 1)}`;
+      }
+      case 'extract': {
+        const sel = this.t(step.selector);
+        const attr = step.attr ?? '';
+        const v = await this.eval(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; const a = ${JSON.stringify(attr)}; const v = a === '' ? (e.innerText ?? e.textContent) : a === 'value' ? e.value : e.getAttribute(a); return v == null ? '' : String(v).slice(0, 10000); })()`);
+        if (v === null || v === undefined) throw new WorkflowError(`Element not found: ${sel}`);
+        this.vars[step.saveAs] = typeof v === 'string' ? v.trim() : v;
+        this.outputs.add(step.saveAs);
+        return `saved ${step.saveAs}`;
+      }
+      case 'randomDelay': {
+        const rng = this.o.rng ?? Math.random;
+        const n = Math.round(step.minMs + rng() * (step.maxMs - step.minMs));
+        await (this.o.sleep ?? defaultSleep)(n);
+        return `${n}ms`;
+      }
+      case 'setCookie': {
+        const href = step.url !== undefined && step.url !== '' ? this.t(step.url) : String(await this.eval('location.href'));
+        assertSafeUrl(href);
+        if (href === 'about:blank') throw new WorkflowError('Cookies need an http(s) page');
+        const params: Record<string, unknown> = { name: step.name, value: this.t(step.value), url: href, path: step.path || '/' };
+        if (step.secure !== undefined) params.secure = step.secure;
+        if (step.httpOnly !== undefined) params.httpOnly = step.httpOnly;
+        if (step.expiresInSec !== undefined) params.expires = Math.floor(this.now() / 1000) + step.expiresInSec;
+        const r = await page.send('Network.setCookie', params);
+        if (r?.success === false) throw new WorkflowError('The browser rejected the cookie');
+        return `set ${step.name}`;
+      }
+      case 'clearCookies': {
+        const href = String(await this.eval('location.href'));
+        if (!/^https?:\/\//i.test(href)) throw new WorkflowError('Cookies need an http(s) page');
+        const r = await page.send('Network.getCookies', { urls: [href] });
+        const list: Array<{ name: string; domain?: string; path?: string }> = Array.isArray(r?.cookies) ? r.cookies : [];
+        for (const c of list) await page.send('Network.deleteCookies', { name: c.name, ...(c.domain ? { domain: c.domain } : { url: href }), ...(c.path ? { path: c.path } : {}) });
+        return `${list.length} cookie(s)`;
       }
       case 'setVar':
         this.vars[step.name] = typeof step.value === 'string' ? this.t(step.value) : step.value;
@@ -290,8 +487,11 @@ export async function runWorkflow(page: CdpTransport, workflow: Workflow, opts: 
     aborted = e instanceof WorkflowAbortedError;
     error = (e as Error).message;
     failedPath = (e as any).stepPath;
+  } finally {
+    // tabs the workflow opened and left open stay open in the browser, but our sessions are released
+    for (const t of r.tabs) if (t.handle) await t.handle.detach().catch(() => undefined);
   }
-  return { ok: !error, aborted, ...(error ? { error } : {}), ...(failedPath ? { failedPath } : {}), vars: r.vars, logs: r.logs, durationMs: now() - t0 };
+  return { ok: !error, aborted, ...(error ? { error } : {}), ...(failedPath ? { failedPath } : {}), vars: r.vars, logs: r.logs, durationMs: now() - t0, outputs: [...r.outputs] };
 }
 
 // ---- Scheduler ----

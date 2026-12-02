@@ -187,9 +187,25 @@ describe('UI: static audit of js/** modules / index.html', () => {
   const js = uiJs();
   const html = readFileSync(join(root, 'index.html'), 'utf8');
 
+  // Two tiny helpers legitimately call setAttribute('href'): the same-origin stylesheet loader (fixed '/css/<name>.css' path, name
+  // validated by a strict regex) and the Blob download anchor (object URL created in-page, never a network or user-supplied URL).
+  // They are excluded from the generic href/src sink rule and held to their own, stricter assertions below.
+  const HELPERS = ['js/core/css.js', 'js/core/download.js'];
+  const jsNoHelpers = uiJsFiles().filter((f) => !HELPERS.some((h) => f.endsWith(h))).map((f) => `// ==== ${f}\n${readUi(f)}`).join('\n');
+
+  it('the two href helpers only ever set a fixed stylesheet path or an in-page object URL', () => {
+    const css = readUi('js/core/css.js');
+    expect(css).toMatch(/\^\[A-Za-z0-9_-\]\+/); // name is validated before use
+    expect([...css.matchAll(/setAttribute\(\s*'href'\s*,\s*([^)]*)\)/g)].map((m) => m[1])).toEqual(["'/css/' + name + '.css'"]);
+    const dl = readUi('js/core/download.js');
+    expect(dl).toMatch(/URL\.createObjectURL\(/);
+    expect([...dl.matchAll(/setAttribute\(\s*'href'\s*,\s*([^)]*)\)/g)].map((m) => m[1])).toEqual(['url']);
+    expect(dl).not.toMatch(/\.href\s*=|window\.open|location/);
+  });
+
   it('contains no HTML-injection or URL-assignment sinks', () => {
     for (const re of [/innerHTML/, /outerHTML/, /insertAdjacentHTML/, /document\.write/, /\beval\s*\(/, /new Function/, /srcdoc/, /createContextualFragment/, /DOMParser/, /\.href\s*=/, /\.src\s*=/, /window\.open/, /location\s*(\.href)?\s*=[^=]/, /setAttribute\(\s*['"](href|src|srcdoc|formaction|on\w+)['"]/i]) {
-      expect(js, String(re)).not.toMatch(re);
+      expect(jsNoHelpers, String(re)).not.toMatch(re);
     }
     // generic el() helper: no caller may pass href/src/on* as a prop name except addEventListener-style onclick
     expect(js).not.toMatch(/el\([^)]*\{[^}]*\b(href|src|srcdoc|formaction)\s*:/);

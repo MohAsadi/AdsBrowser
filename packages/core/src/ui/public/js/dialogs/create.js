@@ -7,6 +7,8 @@ import { api } from '../core/api.js';
 import { toast } from '../core/toast.js';
 import { loadPresets, load, OS_LABEL } from '../core/data.js';
 import { launch } from '../core/profile-actions.js';
+import { attachFolderList, refreshOrganizer } from '../core/organizer.js';
+import { emit } from '../core/bus.js';
 import { registerDialog } from '../registry.js';
 
 // ---------- quick create ----------
@@ -57,6 +59,8 @@ async function openCreate() {
   $('cr-more').open = false;
   setCreateBusy(false);
   await loadPresets();
+  await refreshOrganizer();
+  attachFolderList($('cr-group'));
   fillPresetSelect();
   updatePreview();
   $('dlg-create').showModal();
@@ -96,6 +100,7 @@ async function submitCreate(andLaunch) {
     const notes = $('cr-notes').value.trim(); if (notes) body.notes = notes;
     const tags = parseTags($('cr-tags').value); if (tags.length) body.tags = tags;
     const group = $('cr-group').value.trim(); if (group) body.group = group;
+    emit('create:body', body); // features (e.g. fingerprint knobs) add their fields to the POST body; a throw shows in #cr-err
     const r = await api('POST', '/profiles', body);
     const prof = (r && r.profile) || r;
     $('cr-proxy').value = '';

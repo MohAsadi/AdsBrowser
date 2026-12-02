@@ -1,6 +1,6 @@
 # Feature parity matrix: AdsBrowser (ABX) vs AdsPower / Dolphin{anty} / Multilogin / Chrome profiles
 
-Audit date: 2026-12-02. Read-only audit of the code at commit `4127e68`; every status below was checked against the source,
+Audit date: 2026-12-02 (counts refreshed after batches 0-3 landed); every status below was checked against the source,
 not against README claims. Inputs: `antidetect-browsers-research.md` (vendor research, itself marked with UNVERIFIED/CONFLICT
 items), `SPEC.md`, `README.md`, `packages/core/src/**`, `packages/desktop/src/**`.
 
@@ -21,9 +21,9 @@ Counts are generated from the tables below (rows A1..I*; section J natives are c
 
 | Section | DONE | BACKEND | PARTIAL | MISSING | NOTFEAS | NATIVE | Rows |
 |---|---|---|---|---|---|---|---|
-| A-I (vendor features, 162 rows) | 48 | 12 | 26 | 37 | 39 | - | 162 |
-| J (Chrome profile features, 22 rows) | 4 | 0 | 1 | 2 | 1 | 14 | 22 |
-| **Total** | **52** | **12** | **27** | **39** | **40** | **14** | **184** |
+| A-I (vendor features, 162 rows) | 66 | 3 | 23 | 30 | 40 | - | 162 |
+| J (Chrome profile features, 22 rows) | 4 | - | 2 | 1 | 1 | 14 | 22 |
+| **Total** | **70** | **3** | **25** | **31** | **41** | **14** | **184** |
 
 Feasible build candidates = BACKEND + PARTIAL + MISSING = 78 rows; Part 3 groups them into 7 batches plus a small prerequisite (some rows
 are merged into one batch item, a few are parked).
@@ -57,15 +57,15 @@ Rows are one line each. "Src" = where the feature is named: A = AdsPower, D = Do
 | A3 | Bulk import Excel/TXT/CSV (A,D) | DONE | `dlg-import` accepts .csv/.tsv/.txt/.xlsx, dry-run; `data/bulkImport.ts`, `data/xlsx.ts`; limit 1000 rows |
 | A4 | Smart import macros `{{COUNT.ID}}` etc. (D) | DONE | `data/macros.ts` (COUNT.ID, DATE, AUTH.LOGIN, EMAIL.LOGIN, EMAIL.DOMAIN); UI default-name field. Other Dolphin macros not documented in research |
 | A5 | Profile templates (D,M) | DONE | Templates tab (`view-templates`) + `from-template` count button; UI form cannot set proxy or fingerprint fields the API allows |
-| A6 | Copy / duplicate profile, copy up to 200 (A,D) | PARTIAL | UI-only client copy (`app.js` `duplicate`, L572): new seed, no start pages/bookmarks/extensions/status, authenticated proxy copy rejected (note 4), no "N copies", no data-dir copy |
-| A7 | Groups / folders (A,D,M) | PARTIAL | Only a free-text `group` string + filter dropdown (`f-group`). No folder entity, emoji, pin, sharing, per-folder permissions, separate phone folders |
-| A8 | Tags, unique tag names (A,D,M) | DONE | Tags chips, bulk "Add tag...", tag filter (`app.js` L713); `normalizeTags` in `data/organize.ts` |
+| A6 | Copy / duplicate profile, copy up to 200 (A,D) | DONE | `POST /v1/profiles/:id/duplicate` (count <=100, name template `{{COUNT.ID}}`, copy flags; real proxy login copied server-side, never returned; no cookies/data dir: `copyCookies:true` is a 400). UI: kebab "Duplicate..." dialog (`features/profiles/duplicate.js`), bulk duplicate. Fixes note 4 |# Feature parity matrix: AdsBrowser (ABX) vs AdsPower / Dolphin{anty} / Multilogin / Chrome profiles |
+| A7 | Groups / folders (A,D,M) | DONE | Folder = existing `group` path, nested one level (`Parent/Child`); registry in encrypted `profiles-meta.bin` (empty folders, colour, emoji); legacy groups appear automatically. Sidebar tree + All/Favorites/Recent/Unfiled, drag-to-move, rename/colour/clone/delete/export, start/stop all (3 at a time). `api/profiles/organize.ts`. No sharing/permissions (single user) |
+| A8 | Tags, unique tag names (A,D,M) | DONE | Tag manager (rename/merge/delete/colour) `POST /v1/tags/*`, coloured chips, bulk add/remove/replace |
 | A9 | Remarks / notes (A,D,M) | DONE | Notes textarea in create/edit dialogs |
 | A10 | Colored statuses / labels (D) | PARTIAL | Statuses dialog (`dlg-status`) manages name-only labels (`features/status.ts`); no colors; status filter/sort not in UI |
 | A11 | Filters (name/ID/notes/tags/browser/OS/storage) and sort (A,D,M) | PARTIAL | UI: search name/notes/tag, group, tag, sort (name/newest/running/group). Missing: OS, status, proxy, engine, ID filters (`organize.ts` has status filter but `GET /profiles` has no filter params) |
 | A12 | Column manager / customizable columns (A,M) | MISSING | List table has fixed columns (`#tbl` in `index.html`) |
-| A13 | Bulk actions (A: batch ops, D: 12 actions, M: bulk <=100) | PARTIAL | UI bar has start/stop/tag/assign proxies/trash/restore/purge. Missing: bulk edit group/status/notes/color, refresh fingerprint, extensions, export, window mode |
-| A14 | Bulk update by export-edit-reimport (A) | MISSING | No profile export to CSV/XLSX anywhere (CLI `bundle export` is the encrypted bundle, not a spreadsheet) |
+| A13 | Bulk actions (A: batch ops, D: 12 actions, M: bulk <=100) | DONE | Bulk bar: start/stop (3 at a time), move to folder, tags, status, proxy (library), remove proxy, hardware preset, window mode, notes, star/pin, export, duplicate, trash/restore/purge; one `POST /v1/profiles/bulk` per chunk with per-profile results + progress dialog. Not covered: colour (API only), extensions, fingerprint refresh (other batch) |
+| A14 | Bulk update by export-edit-reimport (A) | PARTIAL | Export selected/folder/all to CSV or XLSX (`POST /v1/profiles/export`, same columns the importer reads, template download, formula-injection guard) and import preview with per-row errors. Re-import is CREATE-ONLY (the import route lives in `features.ts`): existing names are rejected, rows never update a profile |
 | A15 | Trash / recycle bin with restore and retention (A,D,M) | DONE | Trash tab, restore/purge; `trashRetentionDays` setting (`dlg-settings`); retention length of M trash is ambiguous in research |
 | A16 | Per-profile change history with before/after values (D) | DONE | History tab; `data/history.ts` records created/started/stopped/renamed/proxy/status/tags/notes/group/cookies |
 | A17 | Start pages / start tabs, up to 10 (A,D) | DONE | `p-startpages` textarea; validated max 10 (`features/validate.ts`) |
@@ -76,7 +76,7 @@ Rows are one line each. "Src" = where the feature is named: A = AdsPower, D = Do
 | A22 | Per-profile password lock (D) | DONE | Menu "Password...", `POST /profiles/:id/password`, 423 handling in `launch()` |
 | A23 | Platform accounts per profile (<=10) with auto-login incl. 2FA key (A) | MISSING | No credential/TOTP storage. Only `AUTH.LOGIN`/`EMAIL.*` macros at import time |
 | A24 | Profile types FB/Google/TikTok/Crypto/OnlyFans (D) | PARTIAL | Cosmetic in the research; templates + tags + start pages approximate it. No typed profiles |
-| A25 | Favorites / pinned profiles (M,D pin) | MISSING | No favorite flag in `ProfileData` |
+| A25 | Favorites / pinned profiles (M,D pin) | DONE | `favorite`, `pinned`, `lastUsedAt`, `launchCount` in `ProfileData` (set via `POST /v1/profiles/:id/meta`; launches recorded by a response hook on the start route); star button, pinned-first sort, Favorites/Recent folders |
 | A26 | Auto-stop timer (M) | BACKEND | `schedules` task kind `stop` (once/interval/daily) via API/CLI/MCP; no UI, no per-profile "stop after N min" |
 | A27 | Export/import profiles between machines (M,A; SPEC replaces cloud sync) | DONE | Sessions dialog: `.abxs` encrypted bundle with optional browser data (`/export-sessions`, `/import-sessions`); plain `export`/`import-bundle` is API/CLI only |
 | A28 | Import / migration from competitors (D built-in tool, M6->X, A) | MISSING | No importer for AdsPower/Dolphin/Multilogin export formats (`bulkImport.ts` only maps generic columns) |
@@ -96,32 +96,32 @@ Rows are one line each. "Src" = where the feature is named: A = AdsPower, D = Do
 | B2 | Coherent hardware preset: UA + platform + client hints + GPU strings + screen + cores + RAM + fonts + voices + battery (M,D) | DONE | 21 presets (`fingerprint/presets.ts`), validator refuses mixed families (`fingerprint/validate.ts`); UI dropdown. Applied only as far as engine/CDP allow (notes 1) |
 | B3 | Android / iOS profile OS, mobile emulation on desktop (A,M legacy) | MISSING | Presets are Win/macOS/Linux; `ClientHints.mobile` is typed `false`. Feasible as CDP emulation (consistency only) |
 | B4 | User-Agent auto | DONE | Generated from preset + engine major (`generate.ts`, `launcher.ts` engineMajor) |
-| B5 | User-Agent manual/custom (A,D,M) | BACKEND | `fingerprint.userAgent` accepted by API (`FP_KEYS`); applied by stock CDP only; fingerprint-chromium adapter ignores it. No UI |
-| B6 | Fingerprint "refresh" / new random fingerprint / random each launch (A,D) | BACKEND | PATCH fingerprint `seed` works via API; no UI button; no per-launch randomisation option |
+| B5 | User-Agent manual/custom (A,D,M) | DONE | `fingerprintOverrides.userAgent` (Identity tab, create knobs): validated against the profile OS/preset (canonical Chrome UA), client hints re-derived. Stock: CDP UA+hints. fingerprint-chromium: UA string/platform over CDP + `--fingerprint-brand-version` for client hints (live-verified 148). The real engine version still shows in feature checks (warning on mismatch) |
+| B6 | Fingerprint "refresh" / new random fingerprint / random each launch (A,D) | PARTIAL | `POST /profiles/:id/fingerprint/reroll {surfaces}` (noise seed, preset, seed, all) + UI Randomize / Re-roll buttons. Noise surfaces share ONE engine seed (no per-surface re-roll). No bulk action, no per-launch randomisation |
 | B7 | Coherence validation, impossible hardware combos rejected (D,S) | DONE | `validateFingerprint` runs at every launch; API validator on input |
-| B8 | WebRTC modes: forward/replace/real/disabled/disabled-UDP (A,D,M) | PARTIAL | `fingerprint.webrtc` real/masked/disabled/disabled-udp/{ip} settable via API only (no UI); with a proxy `disable_non_proxied_udp` is forced (`launcher.ts`); `matchToIp` WebRTC IP not applied by the patched engine |
+| B8 | WebRTC modes: forward/replace/real/disabled/disabled-UDP (A,D,M) | PARTIAL | Locale tab: auto / real / disabled-udp / disabled (the last two are the SAME Chromium policy switch; always forced with a proxy). Replacing the WebRTC IP (`{ip}`) is applied by no engine |
 | B9 | Timezone: auto from IP (A,D,M) | DONE | Geo-sync ON by default for proxied profiles (`proxy/geo.ts`, `matchToIp`), applies `--timezone` |
-| B10 | Timezone: manual / custom / real | BACKEND | `fingerprint.timezone` in API; no UI; no stored "real" mode |
+| B10 | Timezone: manual / custom / real | DONE | `overrides.timezone` auto/real/custom (engine `--timezone`, stock CDP); custom survives exit-IP matching |
 | B11 | Geolocation: auto from IP (A,D,M) | DONE | Via geo-sync + CDP geolocation override |
-| B12 | Geolocation: manual, accuracy %, block/prompt/allow permission (A,D,M) | BACKEND | `fingerprint.geolocation {lat,lon,accuracy}` via API; permission prompt/allow/block mode not a setting; no UI |
-| B13 | Language auto from IP / custom (A,D,M) | PARTIAL | Auto: DONE (country locales merged). Custom: `fingerprint.languages` API only, no UI |
-| B14 | Screen resolution: random/predefined/custom (A,D,M) | PARTIAL | Preset screens + window mode natural/emulated in UI; custom size via `fingerprint.screen` API only |
-| B15 | Hardware concurrency / cores (A,D,M) | PARTIAL | Preset-driven, applied (`--fingerprint-hardware-concurrency`); custom value API only |
-| B16 | Device memory / RAM (A,D) | NOTFEAS | Neither engine applies it; `deviceMemory` listed under `emulationLimitations`. Only detectable JS patching could, which README rejects |
-| B17 | Fonts: real/masked/custom list (A,D,M) | PARTIAL | Patched engine spoofs fonts by seed; `fingerprint.fonts` not in `FP_KEYS`, no custom list, no mode, not applied on stock |
-| B18 | Canvas noise: Real/Noise/Off (A,D,M) | PARTIAL | Seed-driven noise from the engine only (stable on 148; canvas unique 50/50 per README); no per-profile mode, none on stock engine |
-| B19 | WebGL image noise (A,D,M) | PARTIAL | Engine-side; README live result: render hash unique 50/50 on 148 but the adapter has no control; no mode |
+| B12 | Geolocation: manual, accuracy %, block/prompt/allow permission (A,D,M) | DONE | `overrides.geolocation` auto/real (browser prompt)/blocked (CDP `Browser.setPermission denied`, live-verified)/custom lat-lon-accuracy |
+| B13 | Language auto from IP / custom (A,D,M) | DONE | `overrides.languages` auto/real/custom; flags + `intl.accept_languages` pref (patched), CDP + pref (stock) |
+| B14 | Screen resolution: random/predefined/custom (A,D,M) | DONE | `overrides.screen` custom width/height/DPR, viewport/avail derived, coherence-checked. Applied in emulated window mode and headless only (natural window = real monitor, reported as notApplied) |
+| B15 | Hardware concurrency / cores (A,D,M) | DONE | `overrides.hardwareConcurrency` auto/real/custom 1..32 (engine flag / stock CDP); memory re-picked to stay coherent |
+| B16 | Device memory / RAM (A,D) | NOTFEAS | No flag/CDP method. Stock reports the real value; fingerprint-chromium 148 derives its own value from the seed (observed live) and takes no input. A custom value is refused (400) unless `force`, then listed in `notApplied` (live-tested) |
+| B17 | Fonts: real/masked/custom list (A,D,M) | PARTIAL | auto (engine spoofing) / real (`--disable-spoofing=font`) on the patched engine; custom list not supported by the engine (not applied); stock: real fonts only |
+| B18 | Canvas noise: Real/Noise/Off (A,D,M) | DONE | auto (engine noise by seed) / real (`--disable-spoofing=canvas`, live-verified: same canvas output for different noise seeds) on fingerprint-chromium; per-profile noise seed independent of the generation seed. Stock: no noise, control disabled |
+| B19 | WebGL image noise (A,D,M) | PARTIAL | Same auto/real switch (`--disable-spoofing=gpu`); not live-verified separately (README: render hash unique 50/50) |
 | B20 | WebGL metadata vendor/renderer (A,D,M) | NOTFEAS | Preset has the strings but no engine applies them on Windows (GPU flags removed in Chrome 144; metadata spoof Linux-only per README). Needs another engine |
 | B21 | WebGPU: from WebGL / real / off (A,D,M) | MISSING | `FingerprintConfig` has no WebGPU field. Maybe achievable via a Chromium launch flag (unverified) |
-| B22 | AudioContext noise (A,D,M) | PARTIAL | Engine noise exists but uniqueness fails (7/50 distinct, README); no mode control |
-| B23 | ClientRects noise (A,D) | PARTIAL | Engine-side, unique 50/50; no mode control |
-| B24 | Media devices: counts / real / masked (A,D,M) | NOTFEAS | `mediaDevices` is generated but never applied (not in `adapter.ts`, no CDP path). Needs engine support |
-| B25 | Speech synthesis voices (A,D) | NOTFEAS | `speechVoices` generated, not applied; needs engine support |
-| B26 | Battery spoofing (A review only; D none; M none) | NOTFEAS | Generated only; not applied. Source ambiguity noted in the research |
-| B27 | Do Not Track (A,D) | MISSING | `doNotTrack` is generated but unused. Feasible: write Chrome pref `enable_do_not_track` (see B38) |
-| B28 | Port-scan protection with block list (D,M,A unverified) | MISSING | `portScanProtection:true` flag is generated but unused. Feasible via launch flag/CDP request blocking (unverified) |
+| B22 | AudioContext noise (A,D,M) | PARTIAL | auto/real switch (`--disable-spoofing=audio`); engine noise is coarse (7/50 distinct, README) |
+| B23 | ClientRects noise (A,D) | PARTIAL | auto/real switch (`--disable-spoofing=clientrects`) |
+| B24 | Media devices: counts / real / masked (A,D,M) | NOTFEAS | Control shown greyed out with the reason; no engine/CDP path; `force` stores a value that is reported as not applied |
+| B25 | Speech synthesis voices (A,D) | NOTFEAS | Same: greyed out, not applied |
+| B26 | Battery spoofing (A review only; D none; M none) | NOTFEAS | Same: greyed out, not applied |
+| B27 | Do Not Track (A,D) | DONE | `overrides.doNotTrack` auto (leave browser setting)/unset/on via `Default/Preferences enable_do_not_track` (engine/chromePrefs.ts). Live-verified on stock Chrome 158 and fingerprint-chromium 148: `navigator.doNotTrack` and the `DNT: 1` header; back to unset reverts. Chrome has no "DNT: 0" |
+| B28 | Port-scan protection with block list (D,M,A unverified) | NOTFEAS | No engine switch or CDP command found; listed as not applied (no live proof of an effect, so nothing is offered) |
 | B29 | Local Network Access blocking (D) | MISSING | Not implemented |
-| B30 | TLS/SSL fingerprint, "disable TLS features", GOST TLS (A,D) | NOTFEAS | `tlsFeatures` field unused; JA3/TLS is a property of the binary |
+| B30 | TLS/SSL fingerprint, "disable TLS features", GOST TLS (A,D) | NOTFEAS | Property of the binary; shown as not applied |
 | B31 | MAC address / device name (A,D) | NOTFEAS | No web-visible surface in Chromium; engine feature in vendors |
 | B32 | Camera spoofing / virtual camera image, GIF, video (A,D,M) | MISSING | README says "Engine". Chromium has fake-capture flags (`--use-file-for-fake-video-capture`, y4m/mjpeg only) so a basic version looks feasible (unverified) |
 | B33 | Per-profile command-line switches (D) | MISSING | Not exposed; would need an allow-list for safety |
@@ -129,7 +129,7 @@ Rows are one line each. "Src" = where the feature is named: A = AdsPower, D = Do
 | B35 | IP-matched timezone/language/geo/WebRTC consistency (all three) | DONE | `matchToIp`, fail-closed lookup; Pixelscan/BrowserScan/Iphey results still unverified (README) |
 | B36 | Browser kernel/version choice per profile (A 153-157, M pinned) | PARTIAL | Engine SHA/version pin per profile + drift warning (`enginePin.ts`); only ONE engine per server run, no per-profile choice (`main.ts`) |
 | B37 | Fingerprint DB refresh (WebGL DB Oct 2026 A; M builder Jun 2026) | PARTIAL | Static 21 presets in code; no update mechanism or Android/iOS entries |
-| B38 | Writing Chrome preferences from the manager (needed for B27, J2, J7, J17) | MISSING | Only `Default/Bookmarks` is written before launch (`features/bookmarks.ts`); no `Preferences`/`Local State` writer |
+| B38 | Writing Chrome preferences from the manager (needed for B27, J2, J7, J17) | PARTIAL | `engine/chromePrefs.ts` `applyChromePrefs(userDataDir, patch)`: atomic, merge-only, creates/recovers missing or corrupt files, refuses while the browser runs (Windows `lockfile`/POSIX `SingletonLock`), refuses hash-protected prefs (homepage, startup urls, search provider...: Chrome resets them). Used for DNT + accept-languages; profile name/theme/downloads (Batch 4) can reuse it |
 
 ### C. Proxy
 
@@ -143,7 +143,7 @@ Rows are one line each. "Src" = where the feature is named: A = AdsPower, D = Do
 | C6 | Flexible input formats (D) | DONE | host:port, host:port:user:pass, user:pass@host:port, scheme prefix (`parse.ts`); UI parse button |
 | C7 | Proxy check: connectivity, exit IP, geo, latency, bulk (A,D,M) | DONE | `dlg-proxy` Check; per-profile "proxy-check" updates `proxyCheck` summary shown on cards |
 | C8 | Bulk assign: random / every-N / working-only (A,D) | DONE | `px-assign` UI; `manual` mode is API/CLI only. Cap vs Dolphin 500/op: ours is up to 50 per check |
-| C9 | Proxy list as a managed entity: saved proxies, tags, notes, columns, reuse (A,D,M) | MISSING | Proxies exist only inline on a profile; the Proxies dialog is a paste box, nothing persists |
+| C9 | Proxy list as a managed entity: saved proxies, tags, notes, columns, reuse (A,D,M) | DONE | `/v1/proxy-library`: encrypted credentials (never returned; export without passwords by default), tags/country/ISP/notes, guarded bulk check with latency, usage count, free/in-use filter, paste/CSV import, assign (one-to-one, round-robin, random, every-N) to selected profiles, inline change-IP via the existing `/v1/rotations`. Scheduled rotation is the existing scheduler (not a new one) |
 | C10 | Change-IP URL for mobile/rotating proxies (A,D) | DONE | Settings dialog rotations (`/rotations`, `/proxies/change-ip`), SSRF-guarded |
 | C11 | Rotation intervals (A 30-120 min, M 60-86400 s) | DONE | Rotation interval 60..86400 s in UI |
 | C12 | Proxy check on launch + auto-refresh retry / "Update IP" (A,M) | PARTIAL | Launch does a geo lookup through the proxy and fails closed; no automatic IP refresh/retry on failure |
@@ -161,7 +161,7 @@ Rows are one line each. "Src" = where the feature is named: A = AdsPower, D = Do
 | D1 | Cookies import/export JSON / Netscape / Name=Value (A,D,M) | DONE | `dlg-cookies`; `data/cookies.ts`; needs the profile running |
 | D2 | Cookie JSON paste size, bulk cookie export across profiles (M 100k chars, D bulk) | PARTIAL | Single-profile only in UI; no bulk export |
 | D3 | localStorage import/export (D) | DONE | `dlg-ls`; limits 20 origins / 1 MB |
-| D4 | Cookie Robot (A,D,M) | BACKEND | `POST /profiles/:id/robot`, CLI `robot`, MCP `run_robot`; options fraction/dwell/blockMedia/acceptConsent/scroll/shuffle; no UI. Dolphin "<=100 links" cap not mirrored |
+| D4 | Cookie Robot (A,D,M) | DONE | Automation > Cookie robot: site list + presets (news/shopping/general/tech from `/automation/catalog`), fraction, dwell, scroll, block media, accept consent, shuffle, multi-profile with parallel limit, per-profile progress + result table (`POST /runs` kind robot; legacy `POST /profiles/:id/robot` kept). Live-tested on 2 profiles in parallel. Dolphin "<=100 links" cap not mirrored (max 50 sites) |
 | D5 | Smart Paste / human typing of pasted text, Ctrl+Shift+B (D, A "type as human") | MISSING | `typeHuman` exists (workflow `type` with `humanize`, sync followers) but no global paste hotkey or UI action |
 | D6 | Pre-made cookies (M) | NOTFEAS | Vendor-supplied data |
 | D7 | Data Sync (cookies/extensions/passkeys across devices) (A,D,M) | NOTFEAS | Cloud. Local equivalent: D9 |
@@ -211,14 +211,14 @@ Rows are one line each. "Src" = where the feature is named: A = AdsPower, D = Do
 | G2 | Start returns CDP endpoint; Puppeteer / Playwright (all) | DONE | `POST /start` -> `wsEndpoint`; UI "CDP endpoint" dialog; live-verified |
 | G3 | Selenium support (A,D,M) | PARTIAL | Same CDP endpoint, but needs a chromedriver; README: not run (`CHROMEDRIVER_PATH` skipped in acceptance) |
 | G4 | Headless mode (A,D,M) | BACKEND | `start {headless:true}`, CLI/MCP; UI `launch()` always sends `headless:false` |
-| G5 | Synchronizer: mirror clicks/typing/scroll across windows (A,D) | BACKEND | `/sync/start|stop`, CLI `sync`, MCP; no UI. Missing vs AdsPower: hotkeys (Ctrl+Alt+S), per-window designated text, multi-screen custom layouts |
+| G5 | Synchronizer: mirror clicks/typing/scroll across windows (A,D) | PARTIAL | Automation > Synchronizer: master/followers from running profiles, start/stop/pause/resume, per-window designated text + "type designated text", broadcast, window tiling (grid/overlap, screen size, apply), status. Live-tested (designated text). Missing: global hotkeys (Ctrl+Alt+S), multi-screen custom layouts |
 | G6 | Window tile / custom layouts (A) | BACKEND | `POST /layout/tile` (grid/overlap); no UI |
-| G7 | RPA with JSON workflow runner (A RPA, D scenarios) | BACKEND | `/workflow`, steps navigate/click/type/wait/scroll/evaluate/screenshot/loop/if/setVar (`automation/workflow.ts`); no UI |
-| G8 | Visual / no-code scenario builder with step-through debug (A RPA Plus, D) | MISSING | SPEC says "later"; no editor, no debugger |
+| G7 | RPA with JSON workflow runner (A RPA, D scenarios) | DONE | 26 step types from one schema table (`automation/steps.ts`): navigate/back/forward/reload, click/hover/type/pressKey/selectOption/scroll, wait/randomDelay/waitLoad/waitUrl, extract/setVar/screenshot/elementScreenshot/setCookie/clearCookies, openTab/switchTab/closeTab, loop/if, evaluate (advanced). Saved library `/v1/workflows`, async runs `/v1/runs`, CLI `abx workflows`, MCP tools. Upload / HTTP / file steps not built |
+| G8 | Visual / no-code scenario builder with step-through debug (A RPA Plus, D) | PARTIAL | Visual step editor (palette, reorder/duplicate/delete, typed forms generated from the catalog, nested loop/if, JSON view/import/export, per-step validation, templates, live step log). No breakpoint / step-through debugger |
 | G9 | Scenario step coverage: HTTP, file read/write, spintax, extension/popup blocks, 500/3000 node caps (A,D) | PARTIAL | Only the 9 step types in G7; no HTTP/file/data/spintax steps |
-| G10 | Scheduled tasks (A RPA schedule, A AI) (D none documented) | BACKEND | `/schedules`: start/stop/robot/workflow, once/interval/daily; no UI |
-| G11 | Run logs / history of automation runs (A) | PARTIAL | Run response returns step logs; nothing persisted or shown in UI |
-| G12 | Abort a running automation (A) | BACKEND | `POST /profiles/:id/abort`; no UI |
+| G10 | Scheduled tasks (A RPA schedule, A AI) (D none documented) | DONE | Automation > Schedules: once/interval/daily, tasks workflow (saved or inline)/robot/start/stop, auto-start/headless/stop-after, pause/resume, run now, next run + last run (derived from persisted history). Live-tested firing. Schedules only fire while the app is running |
+| G11 | Run logs / history of automation runs (A) | DONE | Every run (workflow/robot/sync/schedule/legacy API) is persisted encrypted: status, duration, capped step log, robot results, screenshots (served by index through an authenticated route); variable values, typed text, URL queries and robot-site queries are never stored, and extracted values are shown from memory only (not written to disk). `GET/DELETE /v1/runs`, retention (default 200 runs / 30 days) |
+| G12 | Abort a running automation (A) | DONE | Abort button per run and per batch (cancels queued items too), `POST /v1/runs/:id/abort`, `POST /v1/runs/abort`; `POST /profiles/:id/abort` kept. Per-profile busy lock surfaces as 409 per run |
 | G13 | CLI (A `ads`, M `xcli`) | DONE | `abx` (`cli/cli.ts`) covers nearly all routes; secrets via env/file |
 | G14 | MCP server with access levels (A, D) | DONE | stdio `abx-mcp`, read/readwrite/full + secret opt-in; reaching a desktop backend is the same gap as note 3 |
 | G15 | AI Agent: natural-language tasks, skills, credits, chat control (A) | NOTFEAS | Vendor LLM product. Equivalent: drive the MCP server from any MCP client |
@@ -267,7 +267,7 @@ NATIVE = comes from the Chromium window itself, no manager work. Manager = would
 | J2 | Add person with avatar and theme colour | Manager | PARTIAL | Colour swatches + initials avatar exist in create/edit (`cr-swatches`, `p-color`) but are manager-only; nothing is written to the browser (no theme/`Preferences`, B38) |
 | J3 | Guest / temporary profile | Manager+Window | DONE | "Temp profile" = quick profile wiped on stop. Chrome's native Guest/Incognito menu is also present (see J14); a guest window created inside Chrome bypasses the manager |
 | J4 | Profile name shown in the browser window | Manager | MISSING | Window title shows only the page title; no profile name/theme injected (needs B38 or a window-title helper) |
-| J5 | Per-profile desktop shortcut that opens that profile | Manager | MISSING | `scripts/desktop-shortcut.ps1` creates one app shortcut only; no per-profile `.lnk` or deep-link/`--profile` argument in `main.cjs` |
+| J5 | Per-profile desktop shortcut that opens that profile | Manager | PARTIAL | `POST /v1/profiles/:id/shortcut` `{location}` (`desktop` or `startmenu`) writes a .lnk (`AdsBrowser.exe --launch-profile=<uuid>`, fixed PowerShell script, values via env); 409 unless running in the packaged desktop app. `main.cjs` parses the arg (`launch-arg.cjs`, also on second-instance) and starts the profile after unlock. Verified: .lnk creation into a temp dir + arg parser unit test; the shortcut -> running packaged exe path is NOT verified end to end |
 | J6 | Sign in to Chrome / sync | Window | NOTFEAS | Stock adapter passes `--disable-sync`; patched engine has no Google sync; signing in would also leak an identity |
 | J7a | Startup pages | Manager | DONE | `startPages` |
 | J7b | Default search engine, homepage, "continue where you left off" | Window | NATIVE | `chrome://settings` persists inside the profile dir (but manager cannot preset them: see B38) |

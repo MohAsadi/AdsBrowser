@@ -1,7 +1,7 @@
 import type { FingerprintConfig } from '../engine/adapter.js';
 
 /** Per-parameter handling: real value, seeded noise, masked/spoofed value, or user-supplied. */
-export type Mode = 'real' | 'noise' | 'masked' | 'custom';
+export type Mode = 'real' | 'noise' | 'masked' | 'custom' | 'blocked';
 
 export interface FingerprintModes {
   canvas: Mode;
@@ -16,6 +16,10 @@ export interface FingerprintModes {
   geolocation: Mode;
   languages: Mode;
   battery: Mode;
+  /** Only present when a profile override sets it ('real' = the adapter omits the flag / CDP command). */
+  hardwareConcurrency?: Mode;
+  /** 'real' = the patched engine's font spoofing is disabled (--disable-spoofing=font). */
+  fonts?: Mode;
 }
 
 export interface ClientHints {

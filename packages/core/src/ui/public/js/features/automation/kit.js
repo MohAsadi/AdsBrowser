@@ -1,0 +1,221 @@
+// Shared helpers of the Automation UI: catalog cache, small widgets, polling, profile picker, run options, run monitor.
+// Everything is built with el()/textContent; the screenshots are drawn on a canvas (the CSP allows no img/blob sources).
+import { el, btn } from '../../core/dom.js';
+import { state } from '../../core/state.js';
+import { api } from '../../core/api.js';
+import { msg } from '../../core/toast.js';
+import { quietProfiles, isRunning } from '../../core/data.js';
+import { loadCss } from '../../core/css.js';
+import { downloadText } from '../../core/download.js';
+
+loadCss('automation');
+
+// ---------- catalog (step forms, templates, site presets: all served by the API) ----------
+let catalogPromise = null;
+export function getCatalog() {
+  if (!catalogPromise) catalogPromise = api('GET', '/automation/catalog').catch((e) => { catalogPromise = null; throw e; });
+  return catalogPromise;
+}
+
+// ---------- formatting ----------
+export function fmtTime(ts) { return ts ? new Date(ts).toLocaleString() : ''; }
+export function fmtMs(ms) {
+  if (ms == null) return '';
+  if (ms < 1000) return ms + ' ms';
+  const s = ms / 1000;
+  return s < 60 ? s.toFixed(1) + ' s' : Math.floor(s / 60) + ' min ' + Math.round(s % 60) + ' s';
+}
+export function when(ts) {
+  if (!ts) return '-';
+  const d = ts - Date.now();
+  const a = Math.abs(d), m = Math.round(a / 60000);
+  const txt = a < 60000 ? Math.round(a / 1000) + ' s' : m < 120 ? m + ' min' : Math.round(a / 3600000) + ' h';
+  return (d >= 0 ? 'in ' : '') + txt + (d < 0 ? ' ago' : '') + ' (' + new Date(ts).toLocaleTimeString() + ')';
+}
+const STATUS_CLASS = { ok: 'ok', error: 'bad', aborted: 'warn', running: 'warn', queued: 'muted' };
+export function statusChip(status) { return el('span', { class: 'chip ' + (STATUS_CLASS[status] || 'muted'), text: status }); }
+
+export function field(label, input, hint) {
+  const l = el('label', { class: 'af' }, el('span', { text: label }), input);
+  if (hint) l.append(el('span', { class: 'hint', text: hint }));
+  return l;
+}
+export function checkbox(label, checked) {
+  const i = el('input', { type: 'checkbox' });
+  i.checked = !!checked;
+  return { input: i, el: el('label', { class: 'inline' }, i, el('span', { text: label })) };
+}
+export function section(title, ...kids) { return el('section', { class: 'card' }, el('h2', { text: title }), ...kids); }
+export function table(headers, rows, empty) {
+  if (!rows.length) return el('p', { class: 'hint', text: empty });
+  const body = el('tbody');
+  for (const r of rows) body.append(el('tr', null, ...r.map((c) => (c instanceof Node ? el('td', null, c) : el('td', { text: c == null ? '' : String(c) })))));
+  return el('div', { class: 'tablewrap' }, el('table', null, el('thead', null, el('tr', null, ...headers.map((h) => el('th', { scope: 'col', text: h })))), body));
+}
+export function download(name, text) { downloadText(name, 'application/json', text); }
+export function errText(e) { return e && e.message ? e.message : String(e); }
+export async function guarded(fn) { try { return await fn(); } catch (e) { msg(errText(e), true); return undefined; } }
+
+// ---------- polling: only while the element is on screen and the tab is visible ----------
+export function poll(host, ms, fn) {
+  let busy = false;
+  const t = setInterval(async () => {
+    if (busy || document.hidden || !host.isConnected || host.offsetParent === null) return;
+    busy = true;
+    try { await fn(); } catch { /* transient */ } finally { busy = false; }
+  }, ms);
+  return () => clearInterval(t);
+}
+
+// ---------- screenshots on a canvas ----------
+export function shotCanvas(runId, index) {
+  const c = el('canvas', { class: 'shot', role: 'img', 'aria-label': 'Screenshot ' + (index + 1) });
+  c.width = 320; c.height = 180;
+  (async () => {
+    try {
+      const r = await fetch('/api/runs/' + encodeURIComponent(runId) + '/screenshots/' + index, { headers: { 'x-abx-session': state.token }, cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const bmp = await createImageBitmap(await r.blob());
+      const w = Math.min(bmp.width, 640), h = Math.round(bmp.height * (w / bmp.width));
+      c.width = w; c.height = h;
+      c.getContext('2d').drawImage(bmp, 0, 0, w, h);
+    } catch { c.setAttribute('aria-label', 'Screenshot unavailable'); }
+  })();
+  return c;
+}
+
+// ---------- profile picker ----------
+/** Checkbox list of profiles with a running badge. Returns { el, ids(), refresh(), setIds(), onChange }. */
+export function profilePicker({ runningOnly = false, single = false, label = 'Profiles' } = {}) {
+  const list = el('div', { class: 'picklist', role: 'group', 'aria-label': label });
+  const search = el('input', { type: 'search', placeholder: 'Filter profiles', 'aria-label': 'Filter profiles' });
+  const chosen = new Set();
+  const handlers = [];
+  const emit = () => { for (const h of handlers) h([...chosen]); };
+  function render() {
+    const q = search.value.trim().toLowerCase();
+    const rows = state.profiles.filter((p) => !p.deletedAt && (!runningOnly || isRunning(p)) && (!q || (p.name || '').toLowerCase().includes(q)));
+    list.replaceChildren(...rows.map((p) => {
+      const i = el('input', { type: single ? 'radio' : 'checkbox', name: 'pick-' + label.replace(/\W/g, '') });
+      i.checked = chosen.has(p.id);
+      i.addEventListener('change', () => {
+        if (single) chosen.clear();
+        if (i.checked) chosen.add(p.id); else chosen.delete(p.id);
+        emit();
+      });
+      return el('label', { class: 'pickrow' }, i, el('span', { class: 'grow', text: p.name }), el('span', { class: 'chip ' + (isRunning(p) ? 'ok' : 'muted'), text: isRunning(p) ? 'running' : 'stopped' }));
+    }));
+    if (!rows.length) list.append(el('p', { class: 'hint', text: runningOnly ? 'No running profiles. Start some from the Profiles view.' : 'No profiles.' }));
+  }
+  search.addEventListener('input', render);
+  const sel = (fn) => () => { for (const p of state.profiles) if (!p.deletedAt && fn(p)) chosen.add(p.id); render(); emit(); };
+  const bar = single ? null : el('div', { class: 'row' },
+    btn('Select running', sel((p) => isRunning(p))), btn('Select all', sel(() => true)),
+    btn('None', () => { chosen.clear(); render(); emit(); }));
+  const wrap = el('div', { class: 'picker' }, search, ...(bar ? [bar] : []), list);
+  return {
+    el: wrap,
+    ids: () => [...chosen],
+    onChange: (h) => handlers.push(h),
+    setIds: (ids) => { chosen.clear(); for (const i of ids) chosen.add(i); render(); emit(); },
+    async refresh() { await quietProfiles(); for (const id of [...chosen]) if (!state.profiles.some((p) => p.id === id)) chosen.delete(id); render(); },
+  };
+}
+
+// ---------- run options (auto-start, headless, parallel limit, deadline) ----------
+export function runOptions({ withTimeout = true } = {}) {
+  const auto = checkbox('Start profiles that are not running');
+  const headless = checkbox('Start them headless (no window)');
+  const stop = checkbox('Stop the profiles I started when the run ends');
+  const conc = el('input', { type: 'number', min: '1', max: '10', value: '3' });
+  const tmo = el('input', { type: 'number', min: '1', max: '60', value: '10' });
+  const sync = () => { headless.input.disabled = !auto.input.checked; stop.input.disabled = !auto.input.checked; };
+  auto.input.addEventListener('change', sync); sync();
+  return {
+    el: el('div', { class: 'runopts' }, auto.el, headless.el, stop.el,
+      el('div', { class: 'row' }, field('Parallel runs (1-10)', conc), ...(withTimeout ? [field('Max minutes per run', tmo)] : []))),
+    values() {
+      const o = { autoStart: auto.input.checked, headless: auto.input.checked && headless.input.checked, stopAfter: auto.input.checked && stop.input.checked, concurrency: Math.min(10, Math.max(1, Number(conc.value) || 3)) };
+      if (withTimeout) o.timeoutMs = Math.min(60, Math.max(1, Number(tmo.value) || 10)) * 60000;
+      return o;
+    },
+  };
+}
+
+// ---------- run monitor: live status of a batch, selected run's log + result ----------
+export function runDetail(run, { live } = {}) {
+  const box = el('div', { class: 'rundetail' });
+  const head = el('div', { class: 'row' }, statusChip(run.status),
+    el('span', { text: [run.profileName, run.workflowName, run.durationMs != null ? fmtMs(run.durationMs) : '', fmtTime(run.startedAt || run.createdAt)].filter(Boolean).join(' · ') }));
+  box.append(head);
+  if (run.error) box.append(el('p', { class: 'err', text: (run.errorCode === 409 ? 'Busy / not available: ' : '') + run.error + (run.failedPath ? ' (step ' + run.failedPath + ')' : '') }));
+  if (run.outputs && Object.keys(run.outputs).length) {
+    box.append(el('h3', { text: 'Extracted data' }), table(['Variable', 'Value'], Object.entries(run.outputs), ''));
+  }
+  if (run.summary) box.append(el('p', { class: 'hint', text: Object.entries(run.summary).map(([k, v]) => k + ': ' + v).join(', ') }));
+  if (run.results && run.results.length) {
+    box.append(el('h3', { text: 'Sites' }), table(['Site', 'Result', 'Consent', 'Scrolls', 'Dwell', 'Blocked'], run.results.map((r) => [r.site, r.ok ? 'ok' : r.error || 'failed', r.consentClicked || '', r.scrolls, fmtMs(r.dwellMs), r.blocked])));
+  }
+  if (run.logs && run.logs.length) {
+    box.append(el('h3', { text: 'Steps' + (run.logsTruncated ? ' (log capped)' : '') }),
+      table(['Step', 'Type', 'Status', 'Time', 'Message'], run.logs.map((l) => [l.path || '-', l.type, statusChip(l.status), fmtMs(l.ms), l.message || ''])));
+  } else if (!run.results || !run.results.length) box.append(el('p', { class: 'hint', text: live ? 'Waiting for the first step...' : 'No step log.' }));
+  if (run.screenshots && run.screenshots.length) {
+    box.append(el('h3', { text: 'Screenshots' }), el('div', { class: 'shots' }, ...run.screenshots.map((s, i) => el('figure', null, shotCanvas(run.id, i), el('figcaption', { text: s.path })))));
+  }
+  return box;
+}
+
+/**
+ * Monitors a batch. start(runs) shows the runs; it polls the batch summary + the selected run (2.5 s while visible).
+ * Returns { el, show(batchId, runs), stop() }.
+ */
+export function runMonitor() {
+  const root = el('div', { class: 'monitor', hidden: '' });
+  const list = el('div');
+  const detail = el('div');
+  const abortBtn = btn('Abort all', async () => { if (batch) await guarded(() => api('POST', '/runs/abort', { batchId: batch })); }, 'danger');
+  root.append(el('div', { class: 'row' }, el('h3', { class: 'grow', text: 'Progress' }), abortBtn), list, detail);
+  let batch = null, runs = [], selected = null, off = null;
+  const progress = (r) => {
+    const p = el('progress', { max: '100', value: r.status === 'running' ? '' : r.status === 'queued' ? '0' : '100' });
+    if (r.status === 'running') p.removeAttribute('value');
+    return p;
+  };
+  function drawList() {
+    list.replaceChildren(table(['Profile', 'Status', 'Progress', 'Time', ''], runs.map((r) => [
+      r.profileName || r.profileId, statusChip(r.status), progress(r), fmtMs(r.durationMs),
+      btn('Details', () => { selected = r.id; drawDetail(); }),
+    ]), 'No runs.'));
+    const active = runs.some((r) => r.status === 'queued' || r.status === 'running');
+    abortBtn.disabled = !active;
+  }
+  async function drawDetail() {
+    if (!selected) { detail.replaceChildren(); return; }
+    try {
+      const r = await api('GET', '/runs/' + encodeURIComponent(selected));
+      detail.replaceChildren(runDetail(r, { live: r.status === 'running' || r.status === 'queued' }));
+    } catch { /* gone */ }
+  }
+  async function tick() {
+    if (!batch) return;
+    const d = await api('GET', '/runs?batchId=' + encodeURIComponent(batch) + '&limit=200');
+    runs = d.runs.slice().reverse();
+    drawList();
+    await drawDetail();
+    if (!runs.some((r) => r.status === 'queued' || r.status === 'running') && off) { off(); off = null; }
+  }
+  return {
+    el: root,
+    show(batchId, initial) {
+      batch = batchId; runs = initial.slice(); selected = initial.length === 1 ? initial[0].id : null;
+      root.hidden = false; drawList(); drawDetail();
+      if (off) off();
+      off = poll(root, 2500, tick);
+      setTimeout(() => { tick().catch(() => undefined); }, 600);
+    },
+    stop() { if (off) off(); off = null; },
+  };
+}
+
+export { quietProfiles };

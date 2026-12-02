@@ -1,0 +1,36 @@
+/* Fingerprint editor (js/features/fingerprint/editor.js). Same-origin stylesheet: no inline styles anywhere. */
+dialog#dlg-fp { width: min(980px, 97vw); }
+.fp-head { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; margin: 0 0 8px; }
+.fp-head .fp-eng { color: var(--muted); font-size: 12px; }
+.fp-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 12px; }
+.fp-tab { background: none; border: 0; border-bottom: 3px solid transparent; border-radius: 0; padding: 8px 12px; color: var(--muted); cursor: pointer; font: inherit; }
+.fp-tab[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
+.fp-panel { min-height: 280px; }
+.fp-row { display: grid; grid-template-columns: 170px 1fr auto; gap: 8px 12px; align-items: start; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.fp-row:last-child { border-bottom: 0; }
+.fp-label { font-weight: 600; padding-top: 5px; }
+.fp-ctl { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; min-width: 0; }
+.fp-ctl input[type="text"], .fp-ctl input[type="number"], .fp-ctl select { min-width: 0; }
+.fp-ctl input.fp-wide { flex: 1 1 320px; }
+.fp-ctl input.fp-num { width: 96px; }
+.fp-note { flex-basis: 100%; margin: 0; color: var(--muted); font-size: 12px; }
+.fp-badge { display: inline-block; border-radius: 10px; padding: 2px 9px; font-size: 12px; white-space: nowrap; cursor: help; border: 1px solid transparent; }
+.fp-badge.applied { background: var(--ok-soft); color: var(--ok); }
+.fp-badge.preset { background: var(--warn-soft); color: var(--warn); }
+.fp-badge.none { background: var(--danger-soft); color: var(--danger); }
+.fp-src { display: inline-block; border-radius: 4px; padding: 1px 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; background: var(--panel2); color: var(--muted); border: 1px solid var(--line); }
+.fp-src.custom { background: var(--accent-soft); color: var(--accent); }
+.fp-src.not-applied { background: var(--danger-soft); color: var(--danger); }
+.fp-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.fp-table th, .fp-table td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.fp-table td.fp-val { font-family: ui-monospace, Consolas, monospace; font-size: 12px; word-break: break-word; }
+.fp-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 6px; align-items: center; }
+.fp-actions .fp-spacer { flex: 1; }
+.fp-report { margin: 8px 0 0; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel2); font-size: 13px; }
+.fp-report.bad { border-color: var(--danger); background: var(--danger-soft); }
+.fp-report.good { border-color: var(--ok); background: var(--ok-soft); }
+.fp-report ul { margin: 4px 0 0; padding-left: 18px; }
+.fp-pre { margin: 0; padding: 8px; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; overflow: auto; max-height: 240px; font: 12px/1.4 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
+.fp-more { display: grid; gap: 8px; margin-top: 6px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.fp-more .fp-ctl { gap: 6px; }
+@media (max-width: 720px) { .fp-row { grid-template-columns: 1fr; } .fp-label { padding-top: 0; } }

@@ -25,7 +25,9 @@ export async function load() {
   try {
     const { profiles } = await api('GET', '/profiles' + (state.trash ? '?trash=1' : ''));
     applyProfiles(profiles);
-  } catch (e) { msg(e.message, true); }
+    state.loadError = '';
+  } catch (e) { state.loadError = e.message; msg(e.message, true); }
+  state.loaded = true;
   await loadPresets();
   emit('render');
 }
@@ -37,7 +39,7 @@ export function applyProfiles(profiles) {
   if (!state.trash) for (const p of profiles) state.states[p.id] = p.state;
   state.sig = signature();
 }
-export function signature() { return JSON.stringify(state.profiles.map((p) => [p.id, p.name, p.color, p.state && p.state.running, p.proxyCheck, p.tags, p.notes, p.status, p.proxy && p.proxy.host])); }
+export function signature() { return JSON.stringify(state.profiles.map((p) => [p.id, p.name, p.color, p.state && p.state.running, p.proxyCheck, p.tags, p.notes, p.status, p.proxy && p.proxy.host, p.group, p.favorite, p.pinned, p.lastUsedAt, p.launchCount, p.windowMode, p.fingerprint && p.fingerprint.preset])); }
 export async function quietRefresh() {
   if (!state.token || document.hidden || (state.view !== 'profiles' && state.view !== 'trash')) return;
   if (state.busy.size || state.checking.size || document.querySelector('dialog[open]') || document.querySelector('.menu')) return;

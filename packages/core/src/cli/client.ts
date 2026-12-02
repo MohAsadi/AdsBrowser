@@ -103,6 +103,15 @@ export class ApiClient {
   addSchedule(body: Record<string, unknown>) { return this.request('POST', '/v1/schedules', body); }
   removeSchedule(id: string) { return this.request('DELETE', `/v1/schedules/${encodeURIComponent(id)}`); }
 
+  // ---- workflow library + runs ----
+  async listWorkflows() { return ((await this.request('GET', '/v1/workflows'))?.workflows ?? []) as any[]; }
+  getWorkflow(id: string) { return this.request('GET', `/v1/workflows/${encodeURIComponent(id)}`); }
+  saveWorkflow(body: Record<string, unknown>, id?: string) { return id ? this.request('PATCH', `/v1/workflows/${encodeURIComponent(id)}`, body) : this.request('POST', '/v1/workflows', body); }
+  deleteWorkflow(id: string) { return this.request('DELETE', `/v1/workflows/${encodeURIComponent(id)}`); }
+  startRuns(body: Record<string, unknown>) { return this.request('POST', '/v1/runs', body); }
+  getRun(id: string) { return this.request('GET', `/v1/runs/${encodeURIComponent(id)}`); }
+  async listRuns(q: Record<string, string | number> = {}) { const s = new URLSearchParams(Object.entries(q).map(([k, v]) => [k, String(v)])).toString(); return ((await this.request('GET', '/v1/runs' + (s ? '?' + s : '')))?.runs ?? []) as any[]; }
+
   // ---- settings / rotations / localStorage ----
   getSettings() { return this.request('GET', '/v1/settings'); }
   setSettings(body: Record<string, unknown>) { return this.request('PATCH', '/v1/settings', body); }

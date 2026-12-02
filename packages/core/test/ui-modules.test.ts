@@ -47,7 +47,14 @@ describe('UI module graph', () => {
     for (const [f, deps] of graph) {
       if (f.startsWith('js/core/')) for (const d of deps) expect(/^js\/(views|dialogs|features)\//.test(d), `${f} -> ${d}`).toBe(false);
       if (f !== 'js/app.js') for (const d of deps) expect(d === 'js/features/index.js', `${f} -> ${d}`).toBe(false);
-      if (f.startsWith('js/features/') && f !== 'js/features/index.js') for (const d of deps) expect(/^js\/(features\/(?!index)|views\/|dialogs\/)/.test(d), `${f} -> ${d}`).toBe(false);
+      // A feature may import only core/ + the registry, plus its OWN subfolder (js/features/<name>/*.js, so a feature can be split into files behind one index line).
+      if (f.startsWith('js/features/') && f !== 'js/features/index.js') {
+        const own = posix.dirname(f) !== 'js/features' ? posix.dirname(f) + '/' : null;
+        for (const d of deps) {
+          const otherFeature = /^js\/features\/(?!index)/.test(d) && !(own && d.startsWith(own));
+          expect(otherFeature || /^js\/(views|dialogs)\//.test(d), `${f} -> ${d}`).toBe(false);
+        }
+      }
     }
   });
 

@@ -29,7 +29,8 @@ export function engineVersionFromPath(binary: string): string | undefined {
  *    they are never passed. WebGL metadata spoofing is Linux-only. --disable-spoofing=font,audio,canvas,clientrects,gpu turns
  *    spoofing OFF (diagnostics only: constructor option `disableSpoofing`).
  *  - --proxy-server does NOT support passwords: our loopback forwarder (credential-free URL) is required.
- *  - The engine does NOT apply screen/DPR, geolocation or deviceMemory: the Launcher adds PARTIAL CDP emulation for those
+ *  - The engine does NOT apply screen/DPR or geolocation: the Launcher adds PARTIAL CDP emulation for those (deviceMemory: observed live on 148 that the
+ *    engine derives its own value from the seed; nothing here can set it)
  *    (capabilities.cdpEmulation === 'partial'), never overriding what the engine already handles.
  *  - The UA version is the engine's real Chromium major (see chromeMajor()); the Launcher generates the expected fingerprint
  *    with that major so what we validate/record matches what the engine reports.
@@ -74,14 +75,20 @@ export class FingerprintChromiumAdapter implements EngineAdapter {
     // [UNVERIFIED semantics] dotted string of the preset's client-hint platform version (README example "15.2.0"); only when known.
     const pv = (fp as { clientHints?: { platformVersion?: unknown } }).clientHints?.platformVersion;
     if (typeof pv === 'string' && /^\d+(\.\d+){0,3}$/.test(pv)) args.push(`--fingerprint-platform-version=${pv}`);
-    // NOT passed: --fingerprint-brand-version (unknown semantics; the engine defaults to the real Chrome version).
-    if (fp.timezone) args.push(`--timezone=${fp.timezone}`);                                             // [README]
-    if (fp.languages?.length) args.push(`--lang=${fp.languages[0]}`, `--accept-lang=${fp.languages.join(',')}`); // [README]
-    if (fp.hardwareConcurrency) args.push(`--fingerprint-hardware-concurrency=${fp.hardwareConcurrency}`); // [README]
+    // --fingerprint-brand-version is passed ONLY for a custom UA (spec.brandVersion, below): live-verified on 148 that client-hint versions follow it.
+    const m = (fp as { modes?: Record<string, string> }).modes ?? {};
+    if (fp.timezone && m.timezone !== 'real') args.push(`--timezone=${fp.timezone}`);                                             // [README]
+    if (fp.languages?.length && m.languages !== 'real') args.push(`--lang=${fp.languages[0]}`, `--accept-lang=${fp.languages.join(',')}`); // [README]
+    if (fp.hardwareConcurrency && m.hardwareConcurrency !== 'real') args.push(`--fingerprint-hardware-concurrency=${fp.hardwareConcurrency}`); // [README]
     // Real window + (headless) virtual display match the profile from the first frame; CDP emulation then only has to confirm them.
     args.push(...geometryLaunchArgs(fp as Parameters<typeof geometryLaunchArgs>[0], spec.headless, spec.windowMode));
-    if (this.disableSpoofing.length) args.push(`--disable-spoofing=${this.disableSpoofing.join(',')}`);   // [README] diagnostics: turns spoofing OFF
+    // [live-verified on 148] client-hint brands/fullVersionList follow it (the UA string itself is set over CDP).
+    if (spec.brandVersion && /^\d+(\.\d+){0,3}$/.test(spec.brandVersion)) args.push(`--fingerprint-brand-version=${spec.brandVersion}`);
+    const spoofOff = [...new Set([...this.disableSpoofing, ...(spec.disableSpoofing ?? []).filter((s) => /^[a-z]+$/.test(s))])];
+    if (spoofOff.length) args.push(`--disable-spoofing=${spoofOff.join(',')}`);   // [README] diagnostics: turns spoofing OFF
     if (spec.headless) args.push('--headless=new');
+    // WebRTC 'disabled' / 'disabled-udp' (a per-profile override) without a proxy: Chromium's own policy switch (with a proxy the Launcher forces it anyway).
+    if (!spec.proxy && (fp.webrtc === 'disabled' || fp.webrtc === 'disabled-udp')) args.push('--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
     if (spec.proxy) {
       const p = spec.proxy;
       // credentials are NOT put on the command line (visible in process list); a local

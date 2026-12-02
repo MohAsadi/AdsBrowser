@@ -39,6 +39,9 @@ class Backend extends EventEmitter {
     Object.assign(env, {
       ELECTRON_RUN_AS_NODE: '1',
       ABX_DESKTOP: '1',
+      // Lets the backend create per-profile shortcuts (POST /v1/profiles/:id/shortcut): only the packaged exe qualifies.
+      ABX_APP_EXE: this.o.appExe || '',
+      ABX_APP_PACKAGED: this.o.packaged ? '1' : '',
       ABX_PASSWORD: password,
       ABX_DATA_DIR: this.o.dataDir,
       ABX_API_KEY: apiKey,

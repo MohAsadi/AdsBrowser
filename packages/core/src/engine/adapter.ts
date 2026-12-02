@@ -39,6 +39,10 @@ export interface LaunchSpec {
    * window/screen to the preset (no --window-size/--window-position/--screen-info/--force-device-scale-factor). 'emulated': pin it.
    */
   windowMode?: 'natural' | 'emulated';
+  /** Per-profile `--disable-spoofing` items (canvas, gpu, audio, clientrects, font) of a patched engine; merged with the adapter's own list. */
+  disableSpoofing?: string[];
+  /** Patched engines: full Chrome version for client hints (`--fingerprint-brand-version`), set when a custom UA changes the version. */
+  brandVersion?: string;
 }
 
 /** Launch URLs for a spec (never empty). */

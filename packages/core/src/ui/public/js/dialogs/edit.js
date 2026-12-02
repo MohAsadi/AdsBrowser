@@ -5,6 +5,7 @@ import { state } from '../core/state.js';
 import { api } from '../core/api.js';
 import { msg } from '../core/toast.js';
 import { load } from '../core/data.js';
+import { attachFolderList, refreshOrganizer } from '../core/organizer.js';
 import { registerDialog } from '../registry.js';
 
 async function fillFormLists(p) {
@@ -45,6 +46,8 @@ async function openForm(p) {
   $('p-bookmarks').value = p ? (p.bookmarks || []).map((b) => [b.title, b.url, b.folder].filter((x) => x !== undefined).join(' | ')).join('\n') : '';
   $('p-err').textContent = '';
   await fillFormLists(p);
+  await refreshOrganizer();
+  attachFolderList($('p-group'));
   $('dlg').showModal();
   $('p-name').focus();
 }

@@ -3,8 +3,12 @@ import { createServer } from 'node:net';
 import http from 'node:http';
 import { execFile } from 'node:child_process';
 import type { EngineAdapter, ProxyConfig } from '../engine/adapter.js';
-import { generateFingerprint, validateFingerprint, matchToIp } from '../fingerprint/index.js';
-import type { FullFingerprint, IpInfo } from '../fingerprint/index.js';
+import { validateFingerprint, matchToIp, resolveEffectiveFingerprint, reapplyCustomLocale, buildEffectiveReport } from '../fingerprint/index.js';
+import type { IpInfo, NotApplied, FingerprintOverrides } from '../fingerprint/index.js';
+import { describeFingerprintCapabilities, type FingerprintCapabilities } from '../engine/capabilities.js';
+import { applyChromePrefs } from '../engine/chromePrefs.js';
+import { planChromePrefs } from '../engine/fingerprintPrefs.js';
+import type { FullFingerprint } from '../fingerprint/index.js';
 import { LocalForwarder, probeUpstream, canonicalTimezone, utcOffsetMinutes } from '../proxy/index.js';
 import { EnginePinner, binaryBasename, type EngineInfo } from './enginePin.js';
 import type { ProfileStore, ProfileData, Profile } from '../store/profileStore.js';
@@ -66,7 +70,7 @@ export interface LauncherOptions {
 export interface GeoReport { country: string; timezone: string; utcOffsetMinutes: number; sources?: string[]; singleSource?: boolean; cached?: boolean }
 
 /** Structured, non-fatal launch warning (also written to the audit log where applicable). */
-export interface LaunchWarning { code: 'engine_drift' | 'engine_unverified' | 'geo_fail_open' | 'webrtc_forced'; message: string; [k: string]: unknown }
+export interface LaunchWarning { code: 'engine_drift' | 'engine_unverified' | 'geo_fail_open' | 'webrtc_forced' | 'prefs_skipped' | 'fingerprint_incoherent'; message: string; [k: string]: unknown }
 
 export interface RunningInfo {
   profileId: string; pid: number; port: number; wsEndpoint: string; startedAt: number;
@@ -83,6 +87,10 @@ export interface RunningInfo {
   emulationLimitations?: string[];
   /** Real Chromium major of a patched engine the expected fingerprint was generated for (absent for stock/legacy or when not derivable). */
   engineMajor?: number;
+  /** Fingerprint override parameters (non-auto) this engine really applied in this launch. */
+  appliedOverrides: string[];
+  /** Overrides that are stored but NOT applied by this engine/window mode (the browser shows its real/engine value). */
+  notApplied: NotApplied[];
 }
 
 export class LauncherError extends Error {
@@ -183,6 +191,22 @@ export class Launcher {
 
   get engineId() { return this.opts.adapter.id; }
 
+  /** What the active engine really applies per fingerprint parameter (see engine/capabilities.ts). */
+  fingerprintCapabilities(windowMode?: 'natural' | 'emulated'): FingerprintCapabilities {
+    return describeFingerprintCapabilities(this.opts.adapter, windowMode ? { windowMode } : {});
+  }
+
+  /** The effective fingerprint a launch of this profile would use (no network: exit-IP values are reported as such). */
+  async previewFingerprint(profile: Profile, windowMode?: 'natural' | 'emulated') {
+    const wm = windowMode ?? ((profile.windowMode ?? 'natural') === 'natural' ? 'natural' : 'emulated');
+    const caps = this.fingerprintCapabilities(wm);
+    let chromeMajor: number | undefined;
+    if (this.opts.adapter.capabilities?.cdpEmulation !== true) {
+      try { const b = await this.opts.adapter.locate(); const m = b ? this.opts.adapter.chromeMajor?.(b) : undefined; if (typeof m === 'number' && m > 0) chromeMajor = m; } catch { /* unknown */ }
+    }
+    return { caps, chromeMajor, ...buildEffectiveReport(profile as never, caps, chromeMajor !== undefined ? { chromeMajor } : {}) };
+  }
+
   start(profileId: string, o: { headless?: boolean; password?: string } = {}): Promise<RunningInfo> {
     if (this.entries.has(profileId)) return Promise.reject(new LauncherError('already_running', 'Profile already running'));
     // Reserve synchronously so concurrent starts are rejected even when queued.
@@ -255,17 +279,25 @@ export class Launcher {
 
     // Fingerprint: expand the stored {seed, os} into a full coherent fingerprint, apply explicit
     // overrides, validate, and (if an IP lookup is configured) match tz/lang/geo/WebRTC to the exit IP.
-    const stored = profile.fingerprint as unknown as Record<string, unknown>;
     // Patched engines report their REAL Chromium major in the UA/client hints: generate the expected fingerprint for that major so what we
     // validate/record/report matches the engine. Stock (full CDP emulation) and engines with an unknown version keep the default major.
     let engineMajor: number | undefined;
     if (this.opts.adapter.capabilities?.cdpEmulation !== true) {
       try { const m = this.opts.adapter.chromeMajor?.(binary); if (typeof m === 'number' && Number.isInteger(m) && m > 0) engineMajor = m; } catch { /* unknown version */ }
     }
-    let fp = { ...generateFingerprint({ seed: profile.fingerprint.seed, os: profile.fingerprint.os, ...(profile.fingerprint.preset ? { preset: profile.fingerprint.preset } : {}), ...(engineMajor !== undefined ? { chromeMajor: engineMajor } : {}) }) } as FullFingerprint;
-    for (const [k, v] of Object.entries(stored)) if (v !== undefined) (fp as unknown as Record<string, unknown>)[k] = v;
-    const problems = validateFingerprint(fp);
-    if (problems.length) throw new LauncherError('start_failed', 'Incoherent fingerprint: ' + problems.join('; '));
+    // Headful + 'natural' (the default): a normal, freely resizable window on the real monitor. Headless is always emulated.
+    const natural = !o.headless && (profile.windowMode ?? 'natural') === 'natural';
+    const caps = describeFingerprintCapabilities(this.opts.adapter, { windowMode: natural ? 'natural' : 'emulated' });
+    // ONE resolver (fingerprint/overrides.ts) shared with GET /profiles/:id/fingerprint: generate, overlay stored keys, apply overrides.
+    const resolved = resolveEffectiveFingerprint(profile as never, { ...(engineMajor !== undefined ? { chromeMajor: engineMajor } : {}), caps });
+    let fp = resolved.fp;
+    const forced = profile.fingerprintOverrides?.force === true;
+    const problems = validateFingerprint(fp, { skipPresetDpr: resolved.hasCustomDpr });
+    if (problems.length) {
+      // A forced override set (PATCH {force:true}) downgrades incoherence to a warning; otherwise the launch is refused as before.
+      if (!forced) throw new LauncherError('start_failed', 'Incoherent fingerprint: ' + problems.join('; '));
+      warnings.push({ code: 'fingerprint_incoherent', message: 'Forced overrides make the fingerprint incoherent: ' + problems.join('; ') });
+    }
 
     // Proxy: credentials never reach the command line; a loopback forwarder holds them.
     let proxy = profile.proxy;
@@ -282,7 +314,7 @@ export class Launcher {
         if (info && !tz) lookupErr = 'invalid timezone in lookup result';
         if (info && tz) {
           const offset = typeof info.utcOffsetMinutes === 'number' ? info.utcOffsetMinutes : utcOffsetMinutes(tz);
-          fp = matchToIp({ ...info, timezone: tz }, fp);
+          fp = reapplyCustomLocale(matchToIp({ ...info, timezone: tz }, fp), profile.fingerprintOverrides, resolved.applied);
           geo = { country: info.country, timezone: tz, utcOffsetMinutes: offset, sources: info.sources, singleSource: info.singleSource, cached: info.cached };
           this.opts.audit?.record('geo.matched', { profileId, country: geo.country, timezone: tz, utcOffsetMinutes: offset, sources: info.sources, cached: info.cached });
         } else {
@@ -316,18 +348,30 @@ export class Launcher {
     try { applyBookmarks(userDataDir, profile.bookmarks); }
     catch (e) { this.opts.audit?.record('launch.bookmarks_failed', { profileId, error: (e as Error).message }); }
 
+    // Chrome preferences (DNT, accept-languages): written into Default/Preferences while the browser is closed (never fatal).
+    const prefs = planChromePrefs(fp, profile.fingerprintOverrides, caps);
+    if (Object.keys(prefs).length) {
+      try { applyChromePrefs(userDataDir, prefs); }
+      catch (e) {
+        this.opts.audit?.record('launch.prefs_failed', { profileId, error: (e as Error).message });
+        warnings.push({ code: 'prefs_skipped', message: 'Chrome preferences (Do Not Track / accept-languages) were not written: ' + (e as Error).message });
+        if (profile.fingerprintOverrides?.doNotTrack) resolved.notApplied.push({ param: 'doNotTrack', mode: profile.fingerprintOverrides.doNotTrack.mode, reason: 'Preferences could not be written: ' + (e as Error).message });
+        resolved.applied.splice(0, resolved.applied.length, ...resolved.applied.filter((a) => a !== 'doNotTrack'));
+      }
+    }
+
     // CDP extension loading: start on about:blank, load, then open the start pages so content scripts apply.
     const cdpExt = !!extensionDirs?.length && this.opts.adapter.extensionLoading === 'cdp';
     const emulationCap = this.opts.adapter.capabilities?.cdpEmulation;
     const emulate = !!emulationCap && this.opts.emulation !== false;
-    // Headful + 'natural' (the default): a normal, freely resizable window. Headless is always emulated.
-    const natural = !o.headless && (profile.windowMode ?? 'natural') === 'natural';
     // Start pages are opened over CDP AFTER emulation/extensions are in place so no page script runs un-emulated.
     const deferStart = cdpExt || emulate;
     const adapterArgs = this.opts.adapter.buildLaunchArgs({
         profileId,
         userDataDir,
-        fingerprint: fp,
+        fingerprint: resolved.engineSeed !== fp.seed ? { ...fp, seed: resolved.engineSeed } : fp,
+        ...(resolved.disableSpoofing.length ? { disableSpoofing: resolved.disableSpoofing } : {}),
+        ...(resolved.applied.includes('userAgent') ? { brandVersion: fp.clientHints.fullVersion } : {}),
         proxy,
         headless: o.headless,
         windowMode: natural ? 'natural' : 'emulated',
@@ -387,6 +431,7 @@ export class Launcher {
           const h = await applyEmulation(c, fp, {
             scope: emulationCap === 'partial' ? (natural ? 'geo' : 'partial') : 'full',
             natural,
+            uaOverride: emulationCap === 'partial' && resolved.applied.includes('userAgent'),
             onFailure: (err, t) => { entry.degraded = true; this.opts.audit?.record('emulation.degraded', { profileId, error: err.message, target: t.type }); },
           });
           entry.emu = h;
@@ -417,6 +462,7 @@ export class Launcher {
       ...(warnings.length ? { warnings } : {}), ...(geo ? { geo } : {}),
       ...(entry.emu ? { emulationLimitations: [...entry.emu.limitations] } : {}),
       ...(engineMajor !== undefined ? { engineMajor } : {}),
+      appliedOverrides: [...resolved.applied], notApplied: [...resolved.notApplied],
     };
     // Legacy profiles (no pin) are pinned on their first successful launch.
     if (engine && !profile.engine) this.opts.store.pinEngineIfUnset(profileId, engine, 'lazy');

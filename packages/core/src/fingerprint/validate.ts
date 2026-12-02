@@ -13,6 +13,8 @@ export interface ValidateOptions {
    * (OS, UA/CH, GPU, WebGL, fonts, voices, battery, dpr family) are ALWAYS enforced when `fp.preset` is set.
    */
   strictHardware?: boolean;
+  /** A custom devicePixelRatio override is in force: it need not be one of the preset's own DPRs (the OS-family range checks still apply). */
+  skipPresetDpr?: boolean;
 }
 
 /** Returns a list of incoherence errors; empty array means the fingerprint is coherent. */
@@ -178,7 +180,7 @@ function validatePresetCoherence(fp: FullFingerprint, opts: ValidateOptions, err
     if (bad(md.audioInputs, p.media.audioIn) || bad(md.audioOutputs, p.media.audioOut) || bad(md.videoInputs, p.media.video)) errs.push(`media device counts do not match ${tag}`);
   }
   if (p.formFactor === 'desktop' && fp.battery && !(fp.battery.charging === true && fp.battery.level === 1)) errs.push(`${tag} is a desktop: battery must be the no-battery default`);
-  if (!presetDprs(p).includes(fp.devicePixelRatio)) errs.push(`devicePixelRatio ${fp.devicePixelRatio} does not belong to ${tag}`);
+  if (!opts.skipPresetDpr && !presetDprs(p).includes(fp.devicePixelRatio)) errs.push(`devicePixelRatio ${fp.devicePixelRatio} does not belong to ${tag}`);
   if (opts.strictHardware) {
     if (!p.cores.includes(fp.hardwareConcurrency)) errs.push(`hardwareConcurrency ${fp.hardwareConcurrency} does not belong to ${tag}`);
     if (!p.memory.includes(fp.deviceMemory)) errs.push(`deviceMemory ${fp.deviceMemory} does not belong to ${tag}`);

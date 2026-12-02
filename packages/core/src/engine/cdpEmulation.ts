@@ -186,11 +186,11 @@ export type EmulationScope = 'full' | 'partial' | 'geo';
  */
 
 /** Pure: the ordered list of CDP commands that make a stock browser report `fp`. Respects fp.modes === 'real'. */
-export function buildEmulationCommands(fp: FullFingerprint, scope: EmulationScope = 'full', o: { nativeScreen?: boolean; natural?: boolean } = {}): EmulationCommand[] {
+export function buildEmulationCommands(fp: FullFingerprint, scope: EmulationScope = 'full', o: { nativeScreen?: boolean; natural?: boolean; uaOverride?: boolean } = {}): EmulationCommand[] {
   const cmds: EmulationCommand[] = [];
   const full = scope === 'full';
   const langs = fp.languages ?? [];
-  if (full) {
+  if (full || o.uaOverride) {
     const acceptLanguage = langs.join(',');
     const ch = fp.clientHints;
     const uaParams: Record<string, unknown> = { userAgent: fp.userAgent, platform: fp.platform };
@@ -211,7 +211,8 @@ export function buildEmulationCommands(fp: FullFingerprint, scope: EmulationScop
     }
     cmds.push({ method: 'Emulation.setUserAgentOverride', params: uaParams, types: ALL_SESSIONS });
     cmds.push({ method: 'Network.setUserAgentOverride', params: { ...uaParams }, types: ['worker', 'service_worker', 'shared_worker'] });
-
+  }
+  if (full) {
     if (fp.modes?.timezone !== 'real' && fp.timezone) {
       cmds.push({ method: 'Emulation.setTimezoneOverride', params: { timezoneId: fp.timezone }, types: ALL_SESSIONS });
     }
@@ -219,7 +220,10 @@ export function buildEmulationCommands(fp: FullFingerprint, scope: EmulationScop
       cmds.push({ method: 'Emulation.setLocaleOverride', params: { locale: langs[0] }, types: FRAMES });
     }
   }
-  if (fp.modes?.geolocation !== 'real' && fp.geolocation) {
+  if (fp.modes?.geolocation === 'blocked') {
+    // Native CDP: the page gets PERMISSION_DENIED (verified live on stock Chrome 158 and fingerprint-chromium 148).
+    cmds.push({ method: 'Browser.setPermission', params: { permission: { name: 'geolocation' }, setting: 'denied' }, types: ['browser'] });
+  } else if (fp.modes?.geolocation !== 'real' && fp.geolocation) {
     cmds.push({ method: 'Browser.grantPermissions', params: { permissions: ['geolocation'] }, types: ['browser'] });
     cmds.push({
       method: 'Emulation.setGeolocationOverride',
@@ -227,7 +231,7 @@ export function buildEmulationCommands(fp: FullFingerprint, scope: EmulationScop
       types: FRAMES,
     });
   }
-  if (full && fp.hardwareConcurrency) {
+  if (full && fp.hardwareConcurrency && fp.modes?.hardwareConcurrency !== 'real') {
     cmds.push({ method: 'Emulation.setHardwareConcurrencyOverride', params: { hardwareConcurrency: fp.hardwareConcurrency }, types: ALL_SESSIONS });
   }
   if (scope === 'geo' || o.natural) return cmds; // natural window: no metrics override, no touch override (the real display/input stay)
@@ -282,6 +286,8 @@ export interface EmulationOptions {
   onFailure?(error: Error, target: EmulationTargetInfo): void;
   /** Grace period before a still-paused target is resumed anyway when command replies are withheld (ms, default 1500). */
   graceMs?: number;
+  /** Patched engines: ALSO apply the user agent / client hints / navigator.platform override (a custom UA on a profile). */
+  uaOverride?: boolean;
 }
 
 export interface EmulationHandle {
@@ -346,7 +352,7 @@ export async function applyEmulation(client: EmulationClient, fp: FullFingerprin
       if (primary) { await client.send('Emulation.updateScreen', updateScreenParams(geo, primary.id)); nativeScreen = true; }
     } catch { /* headful (or an engine without the headless screen API): CDP metrics override on page targets only */ }
   }
-  const cmds = buildEmulationCommands(fp, scope, { nativeScreen, natural });
+  const cmds = buildEmulationCommands(fp, scope, { nativeScreen, natural, uaOverride: opts.uaOverride === true });
   const windowFailures: string[] = [];
   const failures: string[] = [];
   const inflight = new Set<Promise<void>>();
