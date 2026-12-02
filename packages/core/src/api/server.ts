@@ -17,7 +17,7 @@ import { createFeatures, launcherHttpError, type ApiSettings, type CdpLike } fro
 import { bad, maskProxy, obj, validateProfileData } from './validate.js';
 import type { Vault } from '../vault/vault.js';
 import { createVaultRoutes } from './vault.js';
-import { describePresets } from '../fingerprint/presets.js';
+import { describePresets, describeAllPresets } from '../fingerprint/presets.js';
 
 export interface ApiOptions {
   launcher: Launcher;
@@ -186,7 +186,8 @@ export function createApiServer(opts: ApiOptions) {
     }
     if (r1 === 'presets' && parts.length === 2) {
       if (method !== 'GET') throw new HttpError(405, 'Method not allowed');
-      return send(res, 200, { presets: describePresets() });
+      // ?mobile=1 (Batch 5, opt-in so the default catalogue contract is unchanged): desktop + mobile device presets (family android|ios, mobile:true)
+      return send(res, 200, { presets: url.searchParams.get('mobile') === '1' ? describeAllPresets() : describePresets() });
     }
     if (vaultApi && (await vaultApi.handle(req, res, url, parts.slice(1), method))) return;
     if (await features.handle(req, res, url, parts.slice(1), method)) return;

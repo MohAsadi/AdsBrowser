@@ -6,13 +6,14 @@ import { api } from '../core/api.js';
 import { msg } from '../core/toast.js';
 import { load } from '../core/data.js';
 import { attachFolderList, refreshOrganizer } from '../core/organizer.js';
+import { t } from '../core/i18n.js';
 import { registerDialog } from '../registry.js';
 
 async function fillFormLists(p) {
   const sel = $('p-status');
   let statuses = [];
   try { statuses = (await api('GET', '/statuses')).statuses; } catch { /* not enabled */ }
-  sel.replaceChildren(el('option', { value: '', text: '(none)' }), ...statuses.map((v) => el('option', { value: v, text: v })));
+  sel.replaceChildren(el('option', { value: '', text: t('html.edit.none', '(none)') }), ...statuses.map((v) => el('option', { value: v, text: v })));
   sel.value = p && p.status && statuses.includes(p.status) ? p.status : '';
   try { state.extensions = (await api('GET', '/extensions')).extensions; } catch { state.extensions = []; }
   const box = $('p-ext');
@@ -27,13 +28,13 @@ async function fillFormLists(p) {
 function parseBookmarks(text) {
   return lines(text).map((l) => {
     const [title, url, folder] = l.split('|').map((x) => x.trim());
-    if (!title || !url) throw new Error('Bookmarks: use "title | url | folder" per line');
+    if (!title || !url) throw new Error(t('dlg.edit.err-bookmark', 'Bookmarks: use "title | url | folder" per line'));
     return folder ? { title, url, folder } : { title, url };
   });
 }
 async function openForm(p) {
   state.editing = p || null;
-  $('dlg-title').textContent = p ? 'Edit profile' : 'New profile';
+  $('dlg-title').textContent = p ? t('dlg.edit.title-edit', 'Edit profile') : t('dlg.edit.title-new', 'New profile');
   $('p-name').value = p ? p.name : '';
   $('p-os').value = p ? (p.fingerprint && p.fingerprint.os) || 'windows' : 'windows';
   $('p-group').value = (p && p.group) || '';
@@ -77,7 +78,7 @@ async function submitForm(ev) {
     }
     $('dlg').close();
     await load();
-    msg('Saved');
+    msg(t('dlg.edit.saved', 'Saved'));
   } catch (e) { $('p-err').textContent = e.message; }
 }
 

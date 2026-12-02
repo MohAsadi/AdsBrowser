@@ -1,4 +1,5 @@
 import type { FullFingerprint } from '../fingerprint/types.js';
+import { mobileEmulationCommands, mobileLimitationKeys } from './mobile.js';
 
 /**
  * CDP EMULATION LAYER for stock Chrome/Edge (opt-in via `EngineAdapter.capabilities.cdpEmulation`).
@@ -235,6 +236,8 @@ export function buildEmulationCommands(fp: FullFingerprint, scope: EmulationScop
     cmds.push({ method: 'Emulation.setHardwareConcurrencyOverride', params: { hardwareConcurrency: fp.hardwareConcurrency }, types: ALL_SESSIONS });
   }
   if (scope === 'geo' || o.natural) return cmds; // natural window: no metrics override, no touch override (the real display/input stay)
+  // Batch 5 mobile device overlay: always the full-metrics override (mobile:true), never the headless setVisibleSize corrector.
+  if (fp.mobile) { cmds.push(...mobileEmulationCommands(fp)); return cmds; }
   // Page-only: on an out-of-process iframe a metrics override would resize the frame.
   if (fp.screen && fp.viewport) {
     const metrics = { width: fp.viewport.width, height: fp.viewport.height, deviceScaleFactor: fp.devicePixelRatio ?? 1, mobile: false };
@@ -341,7 +344,7 @@ const GONE = /session with given id not found|no session with given id|target cl
 export async function applyEmulation(client: EmulationClient, fp: FullFingerprint, opts: EmulationOptions = {}): Promise<EmulationHandle> {
   const scope = opts.scope ?? 'full';
   const natural = opts.natural === true || scope === 'geo';
-  const geo = natural ? null : screenGeometryFor(fp);
+  const geo = natural || fp.mobile ? null : screenGeometryFor(fp); // a mobile device is emulated by metrics only (no window/virtual-display resize)
   const winBounds = geo?.window ?? null;
   // Headless: replace the virtual display itself (screen, DPR, work area) BEFORE any page paints, for every frame incl. cross-site iframes.
   let nativeScreen = false;
@@ -487,7 +490,7 @@ export async function applyEmulation(client: EmulationClient, fp: FullFingerprin
 
   return {
     failures,
-    limitations: emulationLimitations(fp, scope, { nativeScreen, natural }),
+    limitations: [...emulationLimitations(fp, scope, { nativeScreen, natural }), ...(fp.mobile ? mobileLimitationKeys() : [])],
     nativeScreen,
     windowFailures,
     get targetsConfigured() { return configured; },

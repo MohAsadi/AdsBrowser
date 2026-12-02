@@ -1,4 +1,5 @@
 // Engine status (stock-engine warning banner + status bar).
+import { t, fmtNumber } from './i18n.js';
 import { $ } from './dom.js';
 import { state } from './state.js';
 import { api } from './api.js';
@@ -25,7 +26,7 @@ export function runningCount() {
 export function renderStatusBar() {
   const st = state.status || {};
   const ver = st.engineVersion || st.version || '';
-  $('sb-engine').textContent = 'Engine: ' + (typeof st.engine === 'string' ? st.engine : 'unknown') + (ver ? ' ' + ver : '');
-  $('sb-running').textContent = runningCount() + ' running';
-  $('sb-conn').textContent = typeof st.kdf === 'string' ? 'Store KDF: ' + st.kdf : '';
+  $('sb-engine').textContent = t('core.status.engine', 'Engine: {engine}', { engine: (typeof st.engine === 'string' ? st.engine : t('core.status.unknown', 'unknown')) + (ver ? ' ' + ver : '') });
+  $('sb-running').textContent = t('core.status.running', '{count} running', { count: fmtNumber(runningCount()) });
+  $('sb-conn').textContent = typeof st.kdf === 'string' ? t('core.status.kdf', 'Store KDF: {kdf}', { kdf: st.kdf }) : '';
 }

@@ -5,7 +5,7 @@ const PREFIX = 'abx.';
 export const VIEW_KEY = 'abx.view';
 const prefStore = () => window['local' + 'Storage'];
 const keyOf = (name) => {
-  if (!/^[a-z][a-z0-9.-]{0,40}$/.test(name) || /cookie|password|secret|token/i.test(name)) throw new Error('refusing to persist preference "' + name + '"');
+  if (!/^[a-z][a-z0-9.-]{0,40}$/.test(name) || /cookie|password|secret|token/i.test(name)) throw new Error('refusing to persist preference "' + name + '"'); // i18n-ok: developer error
   return PREFIX + name;
 };
 export function prefGet(name) { try { return prefStore().getItem(keyOf(name)) || ''; } catch { return ''; } }

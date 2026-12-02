@@ -1,4 +1,5 @@
 // API (through the local /api proxy; the real API key never reaches the browser).
+import { t } from './i18n.js';
 import { state } from './state.js';
 
 let onUnauthorized = () => {};
@@ -16,7 +17,7 @@ export async function api(method, path, body) {
   try { data = await res.json(); } catch { /* empty */ }
   if (res.status === 401 && !path.startsWith('/profiles/')) onUnauthorized();
   if (!res.ok) {
-    const e = new Error((data && data.error) || 'HTTP ' + res.status);
+    const e = new Error((data && data.error) || t('core.api.http', 'HTTP error {status}', { status: res.status }));
     e.status = res.status; e.data = data;
     throw e;
   }

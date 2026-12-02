@@ -9,7 +9,7 @@ describe('automation UI (static)', () => {
     for (const f of ['kit', 'stepeditor', 'workflows', 'robot', 'sync', 'schedules', 'runs']) expect(mods).toContain(`js/features/automation/${f}.js`);
     expect(mods).toContain('js/features/automation/automation.js');
     expect(readUi('js/features/index.js').split('\n').filter((l) => l.includes("automation/automation.js"))).toHaveLength(1);
-    expect(readUi('js/features/automation/automation.js')).toMatch(/registerSidebarItem\(\{ id: 'automation', label: 'Automation'/);
+    expect(readUi('js/features/automation/automation.js')).toMatch(/registerSidebarItem\(\{ id: 'automation', label: \(\) => t\('auto\.main\.nav', 'Automation'\)/);
   });
   it('loads its stylesheet via loadCss and has no inline-style / sink patterns, no URL literals', () => {
     expect(readUi('js/features/automation/kit.js')).toContain("loadCss('automation')");

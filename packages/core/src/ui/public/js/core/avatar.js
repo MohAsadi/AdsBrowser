@@ -1,4 +1,5 @@
 // Profile avatars and colors.
+import { t } from './i18n.js';
 import { el } from './dom.js';
 
 // ---------- avatars / colors ----------
@@ -17,6 +18,6 @@ export function initials(name) {
 export function avatar(p, cls, running) {
   const a = el('div', { class: 'avatar' + (cls ? ' ' + cls : ''), 'aria-hidden': 'true', text: initials(p.name) });
   a.style.setProperty('--av', colorFor(p));
-  if (running !== undefined) a.append(el('span', { class: 'dot' + (running ? ' on' : ''), title: running ? 'Running' : 'Stopped' }));
+  if (running !== undefined) a.append(el('span', { class: 'dot' + (running ? ' on' : ''), title: running ? t('core.avatar.running', 'Running') : t('core.avatar.stopped', 'Stopped') }));
   return a;
 }

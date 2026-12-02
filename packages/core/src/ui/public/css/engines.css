@@ -1,0 +1,29 @@
+/* Batch 5: engines + mobile (loaded by core/css.js loadCss('engines')). Colours come from the tokens in style.css. */
+.eng-wrap { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.eng-wrap h3 { margin: 6px 0 0; font-size: 15px; }
+.eng-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.eng-head .hint { margin: 0; flex: 1; min-width: 220px; }
+.eng-table td, .eng-table th { vertical-align: top; }
+.eng-table .chips { margin-top: 4px; }
+.eng-sub { color: var(--muted); font-size: 12px; margin: 2px 0 0; }
+.eng-mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; word-break: break-all; }
+.eng-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.eng-status { min-height: 1.4em; margin: 0; }
+.eng-status.ok { color: var(--ok); }
+.eng-status.err { color: var(--danger); }
+.eng-warn { border: 1px solid var(--warn); background: var(--warn-soft); color: var(--warn); padding: 8px 10px; border-radius: 8px; margin: 0; }
+.eng-danger { border: 1px solid var(--danger); background: var(--danger-soft); color: var(--danger); padding: 8px 10px; border-radius: 8px; margin: 0; }
+.eng-dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; }
+.eng-dl dt { color: var(--muted); }
+.eng-dl dd { margin: 0; min-width: 0; }
+.eng-progress { width: 100%; height: 14px; }
+.eng-limits { margin: 4px 0 0; padding-inline-start: 18px; color: var(--muted); font-size: 12px; }
+.eng-limits li { margin: 2px 0; }
+.eng-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+.eng-row label { flex: 1; min-width: 180px; }
+.eng-check { display: flex; gap: 8px; align-items: flex-start; }
+.eng-check input { margin-top: 3px; }
+@media (max-width: 900px) { .eng-dl { grid-template-columns: 1fr; } }
+.eng-path { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; word-break: normal; }
+.eng-table th[scope=row] { text-align: start; min-width: 200px; }
+.eng-table th, .eng-table td { padding: 8px 10px; }

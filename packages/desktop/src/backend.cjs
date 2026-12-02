@@ -29,11 +29,14 @@ class Backend extends EventEmitter {
   get running() { return !!this.child && !this.exited; }
 
   /** Resolves {api, ui, token, apiKey-less}; rejects Error with .code in wrong_password|bad_config|port_in_use|unknown. */
-  start(password) {
+  start(password, opts = {}) {
     if (this.running) return Promise.reject(Object.assign(new Error('backend already running'), { code: 'unknown' }));
-    const apiKey = randomBytes(32).toString('hex');
+    // Default: random key + OS-chosen ports per launch. API access mode passes a persistent key and a fixed port (env only, never argv).
+    const apiKey = opts.apiKey || randomBytes(32).toString('hex');
+    const apiPort = Number.isInteger(opts.apiPort) ? opts.apiPort : 0;
     const token = randomBytes(32).toString('hex');
     this.secrets = [password, apiKey, token];
+    this.apiKey = apiKey;
     const env = { ...process.env };
     for (const k of Object.keys(env)) if (/^ABX_(PASSWORD|API_KEY|UI_TOKEN|DESKTOP_TEST_PASSWORD)$/.test(k)) delete env[k];
     Object.assign(env, {
@@ -46,7 +49,7 @@ class Backend extends EventEmitter {
       ABX_DATA_DIR: this.o.dataDir,
       ABX_API_KEY: apiKey,
       ABX_UI_TOKEN: token,
-      ABX_API_PORT: '0',
+      ABX_API_PORT: String(apiPort),
       ABX_UI_PORT: '0',
     });
     if (this.o.enginePath) { env.ABX_ENGINE = 'fingerprint-chromium'; env.ABX_ENGINE_PATH = this.o.enginePath; }
@@ -72,7 +75,7 @@ class Backend extends EventEmitter {
         if (safe.startsWith('ABX_READY ')) {
           try {
             const j = JSON.parse(safe.slice(10));
-            this.info = { api: j.api, ui: j.ui, token };
+            this.info = { api: j.api, ui: j.ui, token, apiKey, fixedPort: apiPort > 0 };
             this.o.log(`[backend] ready api=${j.api} ui=${j.ui}`);
             done(resolve, this.info);
           } catch (e) { this.o.log('[backend] unparsable ABX_READY'); }
@@ -138,7 +141,7 @@ class Backend extends EventEmitter {
   async runningProfiles() {
     if (!this.info) return 0;
     try {
-      const r = await fetch(new URL('api/status', this.info.ui), { headers: { 'x-abx-session': this.info.token }, signal: AbortSignal.timeout(4000) });
+      const r = await fetch(new URL('api/status', this.info.ui), { headers: { 'x-abx-session': this.info.token }, signal: AbortSignal.timeout(8000) });
       if (!r.ok) return -1;
       const j = await r.json();
       const v = j.runningProfiles;

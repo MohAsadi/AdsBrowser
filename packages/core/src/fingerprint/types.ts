@@ -27,16 +27,16 @@ export interface ClientHints {
   fullVersionList: { brand: string; version: string }[];
   fullVersion: string;
   mobile: boolean;
-  platform: 'Windows' | 'macOS' | 'Linux';
+  platform: 'Windows' | 'macOS' | 'Linux' | 'Android' | 'iOS';
   platformVersion: string;
-  architecture: 'x86' | 'arm';
-  bitness: '64';
-  model: '';
+  architecture: 'x86' | 'arm' | '';
+  bitness: '64' | '';
+  model: string;
   /** Always false on 64-bit Chrome; present for completeness (Sec-CH-UA-WoW64). */
   wow64?: boolean;
   /** Ready-to-send header values. */
   secChUa: string;
-  secChUaMobile: '?0';
+  secChUaMobile: '?0' | '?1';
   secChUaPlatform: string;
 }
 
@@ -81,7 +81,7 @@ export interface FullFingerprint extends FingerprintConfig {
   webrtc: NonNullable<FingerprintConfig['webrtc']>;
 
   chromeMajor: number;
-  platform: 'Win32' | 'MacIntel' | 'Linux x86_64';
+  platform: 'Win32' | 'MacIntel' | 'Linux x86_64' | 'Linux armv81' | 'iPhone' | 'iPad';
   clientHints: ClientHints;
   /** Window inner size; must fit inside screen. */
   viewport: { width: number; height: number };
@@ -102,6 +102,8 @@ export interface FullFingerprint extends FingerprintConfig {
   speechVoices?: string[];
   /** When false, TLS ClientHello feature randomisation/spoofing is off. */
   tlsFeatures: boolean;
+  /** Set ONLY by engine/mobile.ts applyMobileOverlay (Batch 5): this fingerprint emulates a mobile device on top of the desktop one. */
+  mobile?: { device: string; family: 'android' | 'ios'; orientation: 'portrait' | 'landscape'; maxTouchPoints: number };
 }
 
 export interface GenerateOptions {

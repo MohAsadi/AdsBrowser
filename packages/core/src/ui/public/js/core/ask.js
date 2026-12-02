@@ -1,12 +1,13 @@
 // Small promise-based dialogs (Electron has no window.prompt): askText / askChoice / askConfirm.
+import { t } from './i18n.js';
 import { el } from './dom.js';
 import { watchDialog } from './dialog.js';
 
 function shell(title, fields, okText, danger, wide) {
   return new Promise((resolve) => {
     const err = el('p', { class: 'err', role: 'alert' });
-    const ok = el('button', { type: 'submit', class: danger ? 'danger-solid' : 'primary', text: okText || 'OK' });
-    const cancel = el('button', { type: 'button', text: 'Cancel' });
+    const ok = el('button', { type: 'submit', class: danger ? 'danger-solid' : 'primary', text: okText || t('core.ask.ok', 'OK') });
+    const cancel = el('button', { type: 'button', text: t('core.ask.cancel', 'Cancel') });
     const form = el('form', { method: 'dialog', autocomplete: 'off' }, el('h2', { text: title }), ...fields.nodes, err, el('div', { class: 'actions' }, cancel, ok));
     const d = el('dialog', { class: 'ask' + (wide ? ' wide' : ''), 'aria-label': title }, form);
     watchDialog(d);
@@ -30,7 +31,7 @@ export function askText(title, opts = {}) {
   const input = el('input', { type: opts.type || 'text', maxlength: String(opts.maxLength || 200), value: opts.value || '', ...(opts.placeholder ? { placeholder: opts.placeholder } : {}) });
   return shell(title, {
     nodes: [el('label', null, opts.label || '', input), opts.hint ? el('p', { class: 'hint', text: opts.hint }) : null].filter(Boolean), focus: input,
-    read: () => { const v = input.value.trim(); return !v && !opts.allowEmpty ? { error: 'Enter a value.' } : v; },
+    read: () => { const v = input.value.trim(); return !v && !opts.allowEmpty ? { error: t('core.ask.enterValue', 'Enter a value.') } : v; },
   }, opts.okText, false);
 }
 /** options: [{value,label}]. Resolves the chosen value or null. */
@@ -40,7 +41,7 @@ export function askChoice(title, options, opts = {}) {
   return shell(title, { nodes: [el('label', null, opts.label || '', sel), opts.hint ? el('p', { class: 'hint', text: opts.hint }) : null].filter(Boolean), focus: sel, read: () => sel.value }, opts.okText, false);
 }
 export async function askConfirm(title, text, okText, danger) {
-  const r = await shell(title, { nodes: [el('p', { text })], read: () => true }, okText || 'OK', danger);
+  const r = await shell(title, { nodes: [el('p', { text })], read: () => true }, okText || t('core.ask.ok', 'OK'), danger);
   return r === true;
 }
 

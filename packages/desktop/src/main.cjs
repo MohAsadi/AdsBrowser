@@ -1,12 +1,14 @@
 'use strict';
 // AdsBrowser desktop shell: unlock screen -> hidden backend child (ELECTRON_RUN_AS_NODE) -> native window on the local UI.
-const { app, BrowserWindow, Menu, dialog, ipcMain, safeStorage, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, nativeImage, dialog, ipcMain, safeStorage, session, shell } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Backend } = require('./backend.cjs');
 const { Config, resolveEngine } = require('./config.cjs');
 const { parseLaunchProfile } = require('./launch-arg.cjs');
+const A = require('./api-access.cjs');
+const { trayTemplate } = require('./tray.cjs');
 
 const PKG = app.isPackaged;
 const exeDir = path.dirname(process.execPath);
@@ -51,6 +53,12 @@ const ICON = path.join(__dirname, 'icon.png');
 const UNLOCK_URL = require('node:url').pathToFileURL(path.join(__dirname, 'unlock.html')).href;
 
 let unlockWin = null, mainWin = null, password = '', uiOrigin = '', quitting = false, replacing = false, handlingCrash = false;
+let trayIconOk = false, tray = null, trayTimer = null, trayRunning = 0, lastTrayTemplate = [], trayBalloonShown = false;
+let cmdReady = false, pendingCommand = null, restarting = false, hideOnReady = false, testLoginItem = null;
+const apiState = { error: '' };
+// `--hidden` is what the Windows login item passes: start unlocked and minimised to the tray when a saved password allows it.
+const START_HIDDEN = process.argv.includes('--hidden');
+const keyStore = new A.KeyStore({ dir: userData, safeStorage });
 let idleTimer = null;
 // Per-profile shortcut: `--launch-profile=<uuid>` (first instance argv, or second-instance argv). Held until the backend is unlocked, then started once.
 let pendingLaunch = parseLaunchProfile(process.argv);
@@ -118,20 +126,26 @@ async function runPendingLaunch() {
   } catch (e) { log('[desktop] launch-profile failed: ' + e.message); }
 }
 
-function openMain(info) {
+function openMain(info, opts = {}) {
   uiOrigin = new URL(info.ui).origin;
   const target = new URL(info.ui);
   target.hash = `token=${info.token}`;
   if (mainWin && !mainWin.isDestroyed()) { mainWin.loadURL(target.href); return; }
+  hideOnReady = !!opts.hidden; // only a NEW window consumes this (ready-to-show fires once)
   mainWin = new BrowserWindow({
     width: 1280, height: 800, minWidth: 1000, minHeight: 640, title: 'AdsBrowser', icon: ICON, show: false,
-    backgroundColor: '#12151c', webPreferences: webPrefs(),
+    backgroundColor: '#12151c', webPreferences: { ...webPrefs(), preload: path.join(__dirname, 'preload-main.cjs') },
   });
   lockNav(mainWin.webContents, () => uiOrigin);
+  // A real page load invalidates the page's command handler; same-document navigations (the UI scrubs the #token) do not.
+  mainWin.webContents.on('did-start-navigation', (e, _url, inPlace, isMainFrame) => {
+    const same = e.isSameDocument !== undefined ? e.isSameDocument : inPlace, main = e.isMainFrame !== undefined ? e.isMainFrame : isMainFrame;
+    if (main && !same) cmdReady = false;
+  });
   mainWin.on('page-title-updated', (e) => e.preventDefault());
-  mainWin.once('ready-to-show', () => { mainWin.show(); runPendingLaunch(); if (unlockWin && !unlockWin.isDestroyed()) { replacing = true; unlockWin.close(); replacing = false; } });
+  mainWin.once('ready-to-show', () => { if (hideOnReady) hideOnReady = false; else mainWin.show(); ensureTray(); runPendingLaunch(); if (unlockWin && !unlockWin.isDestroyed()) { replacing = true; unlockWin.close(); replacing = false; } });
   mainWin.on('close', onMainClose);
-  mainWin.on('closed', () => { mainWin = null; clearInterval(idleTimer); });
+  mainWin.on('closed', () => { mainWin = null; clearInterval(idleTimer); destroyTray(); });
   mainWin.loadURL(target.href);
   // The UI drops its session token after 15 min idle and would then ask for it; re-supply it from here (desktop has no typed token).
   clearInterval(idleTimer);
@@ -160,30 +174,58 @@ async function confirmStopRunning(parent, verb) {
 async function startBackend(pw) {
   engine = resolveEngine({ cfg, env: process.env, exeDir });
   backend.o.enginePath = engine.path;
-  log(`[desktop] starting backend engine=${engine.path ? engine.source : 'stock'} data=${dataDir}`);
-  const info = await backend.start(pw);
+  const plan = apiPlan();
+  log(`[desktop] starting backend engine=${engine.path ? engine.source : 'stock'} data=${dataDir} apiAccess=${plan ? 'fixed-port ' + plan.apiPort : 'off'}`);
+  let info;
+  try { info = await backend.start(pw, plan || {}); }
+  catch (e) {
+    if (!(plan && e.code === 'port_in_use')) throw e;
+    // The fixed port is taken by another program: never block the unlock, run with random ports and say so in the panel.
+    apiState.error = `Port ${plan.apiPort} is used by another program, so API access is off for now. Choose another port.`;
+    log(`[desktop] api port ${plan.apiPort} in use; falling back to random ports`);
+    info = await backend.start(pw, {});
+  }
   password = pw;
   return info;
 }
 
+/** Fixed port + persistent key when "API access" is on and the OS keystore works; null otherwise (random ports/key per launch). */
+function apiPlan() {
+  apiState.error = '';
+  const a = cfg.get('apiAccess');
+  if (!a || a.enabled !== true) return null;
+  if (!keyStore.available) { apiState.error = 'Windows encrypted storage (DPAPI) is unavailable, so API access is off.'; return null; }
+  let apiKey = keyStore.get();
+  if (!apiKey) { try { apiKey = keyStore.create(); log('[desktop] api key created'); } catch (e) { apiState.error = 'Could not store the API key: ' + e.message; return null; } }
+  let apiPort = A.DEFAULT_PORT;
+  try { apiPort = A.validatePort(a.port); } catch { /* default */ }
+  return { apiPort, apiKey };
+}
+
 backend.on('exit', async ({ expected }) => {
-  if (expected || quitting || handlingCrash) return;
+  // A backend that never became ready reports through the rejection of start(), not through this watchdog.
+  if (expected || quitting || handlingCrash || !password || !backend.info) return;
   handlingCrash = true;
   log('[desktop] backend crashed');
-  const parent = mainWin && !mainWin.isDestroyed() ? mainWin : undefined;
-  const r = await dialog.showMessageBox(parent, {
-    type: 'error', buttons: ['Restart backend', 'Quit'], defaultId: 0, cancelId: 1, title: 'AdsBrowser',
-    message: 'The AdsBrowser backend stopped unexpectedly.', detail: `See ${logFile}`,
-  });
+  const parent = mainWin && !mainWin.isDestroyed() && mainWin.isVisible() ? mainWin : undefined;
+  let r;
+  if (AUTO_CONFIRM) { log('[desktop] crash dialog skipped (test hook auto-answers Restart)'); r = { response: 0 }; }
+  else {
+    r = await dialog.showMessageBox(parent, {
+      type: 'error', buttons: ['Restart backend', 'Quit'], defaultId: 0, cancelId: 1, title: 'AdsBrowser',
+      message: 'The AdsBrowser backend stopped unexpectedly.', detail: `See ${logFile}`,
+    });
+  }
   handlingCrash = false;
   if (r.response === 1 || !password) { quitting = true; app.quit(); return; }
-  try { openMain(await startBackend(password)); }
+  try { openMain(await startBackend(password), { hidden: !!(mainWin && !mainWin.isDestroyed() && !mainWin.isVisible()) }); }
   catch (e) { await dialog.showErrorBox('AdsBrowser', `Restart failed: ${e.message}`); quitting = true; app.quit(); }
 });
 
 async function shutdownAndQuit() {
   if (quitting && backend.running === false) { app.exit(0); return; }
   quitting = true;
+  destroyTray();
   await backend.stop(15000);
   app.exit(0);
 }
@@ -191,13 +233,84 @@ async function shutdownAndQuit() {
 async function onMainClose(e) {
   if (quitting) return;
   e.preventDefault();
+  if (cfg.get('keepInTray') === true && tray && !tray.isDestroyed()) { hideToTray(); return; }
   if (await confirmStopRunning(mainWin, 'closing')) shutdownAndQuit();
+}
+
+/** Real quit (window close with keep-in-tray off, File > Quit, tray Quit): asks about running profiles first. */
+async function quitApp() {
+  if (quitting) return;
+  const visible = mainWin && !mainWin.isDestroyed() && mainWin.isVisible() ? mainWin : null;
+  if (backend.running && !(await confirmStopRunning(visible, 'quitting'))) return;
+  shutdownAndQuit();
+}
+
+// ---- tray ----
+function hideToTray() {
+  if (mainWin && !mainWin.isDestroyed()) mainWin.hide();
+  if (!trayBalloonShown && tray && !tray.isDestroyed()) {
+    trayBalloonShown = true;
+    try { tray.displayBalloon({ title: 'AdsBrowser is still running', content: 'It keeps running in the tray. Use the tray icon to open or quit it.' }); } catch { /* not supported */ }
+  }
+}
+function showMain() {
+  const w = mainWin && !mainWin.isDestroyed() ? mainWin : unlockWin;
+  if (w && !w.isDestroyed()) { if (w.isMinimized()) w.restore(); w.show(); w.focus(); }
+}
+function sendCommand(name) {
+  if (!A.isCommand(name)) return;
+  pendingCommand = { name, at: Date.now() };
+  flushCommand();
+}
+function flushCommand() {
+  if (!pendingCommand || !cmdReady || !mainWin || mainWin.isDestroyed() || mainWin.webContents.isLoading()) return;
+  const c = pendingCommand; pendingCommand = null;
+  if (Date.now() - c.at < 30000) mainWin.webContents.send('abx:command', c.name);
+}
+const trayHandlers = {
+  show: () => showMain(),
+  newProfile: () => { showMain(); sendCommand('new-profile'); },
+  lock: () => lockApp(),
+  quit: () => quitApp(),
+};
+function refreshTrayMenu() {
+  if (!tray || tray.isDestroyed()) return;
+  lastTrayTemplate = trayTemplate({ running: trayRunning, handlers: trayHandlers });
+  tray.setContextMenu(Menu.buildFromTemplate(lastTrayTemplate));
+}
+function ensureTray() {
+  if (tray && !tray.isDestroyed()) return;
+  try {
+    let img = nativeImage.createFromPath(path.join(__dirname, 'icon.ico'));
+    if (img.isEmpty()) img = nativeImage.createFromPath(ICON);
+    trayIconOk = !img.isEmpty();
+    tray = new Tray(img);
+    tray.setToolTip('AdsBrowser');
+    tray.on('click', () => showMain());
+    tray.on('double-click', () => showMain());
+  } catch (e) { tray = null; log('[desktop] tray unavailable: ' + e.message); return; }
+  trayRunning = 0;
+  refreshTrayMenu();
+  const tick = async () => {
+    if (!tray || tray.isDestroyed() || !backend.running) return;
+    const n = await backend.runningProfiles();
+    if (n !== trayRunning) { trayRunning = n; refreshTrayMenu(); }
+  };
+  clearInterval(trayTimer);
+  trayTimer = setInterval(tick, 5000);
+  tick();
+}
+function destroyTray() {
+  clearInterval(trayTimer); trayTimer = null;
+  if (tray && !tray.isDestroyed()) tray.destroy();
+  tray = null; lastTrayTemplate = []; trayBalloonShown = false;
 }
 
 async function lockApp() {
   if (backend.running && !(await confirmStopRunning(mainWin, 'locking'))) return;
   await backend.stop(15000);
   password = '';
+  destroyTray();
   showUnlock();
   if (mainWin && !mainWin.isDestroyed()) { mainWin.removeListener('close', onMainClose); mainWin.close(); }
 }
@@ -240,6 +353,113 @@ ipcMain.handle('abx:unlock', async (ev, args) => {
   }
 });
 
+// ---- IPC (main window only: window.abxDesktop, see preload-main.cjs). Every argument is validated by api-access.cjs. ----
+function fromMain(ev) {
+  try {
+    return !!mainWin && !mainWin.isDestroyed() && !!uiOrigin && ev.sender === mainWin.webContents && ev.senderFrame === ev.sender.mainFrame && new URL(ev.senderFrame.url).origin === uiOrigin;
+  } catch { return false; }
+}
+const fail = (code, message) => Object.assign(new Error(message), { code });
+function handleMain(channel, fn) {
+  ipcMain.handle(channel, async (ev, args) => {
+    if (!fromMain(ev)) return { ok: false, code: 'forbidden', message: 'Unexpected caller.' };
+    try { return { ok: true, data: await fn(args) }; }
+    catch (e) { return { ok: false, code: e && e.code ? e.code : 'error', message: e && e.message ? e.message : 'Failed' }; }
+  });
+}
+function apiInfo(reveal) {
+  const a = cfg.get('apiAccess') || {};
+  let port = A.DEFAULT_PORT; try { port = A.validatePort(a.port); } catch { /* default */ }
+  const available = keyStore.available;
+  const active = !!(backend.running && backend.info && backend.info.fixedPort);
+  const out = {
+    available, reason: available ? '' : 'Windows encrypted storage (DPAPI) is not available on this PC, so a persistent key cannot be kept safely.',
+    enabled: a.enabled === true, active, port, defaultPort: A.DEFAULT_PORT, error: apiState.error, hasKey: keyStore.exists,
+  };
+  if (active) {
+    const key = backend.info.apiKey;
+    out.url = backend.info.api;
+    out.keyMasked = A.maskKey(key);
+    const base = PKG ? path.join(resDir, 'backend') : path.join(resDir, '..', 'core');
+    out.snippets = A.buildSnippets({ url: out.url, key: reveal ? key : out.keyMasked, cliPath: path.resolve(base, 'dist', 'cli', 'bin.js'), mcpPath: path.resolve(base, 'dist', 'mcp', 'bin.js') });
+    if (reveal) out.key = key;
+  }
+  return out;
+}
+/** Stops ONLY the backend (profiles stop with it), applies `apply()`, starts it again and reloads the window. */
+async function restartWith(apply, revert) {
+  if (restarting) throw fail('busy', 'The backend is already restarting.');
+  if (!password) throw fail('locked', 'The app is locked.');
+  restarting = true;
+  try {
+    await backend.stop(15000);
+    apply();
+    let info;
+    try { info = await startBackend(password); }
+    catch (e) {
+      log('[desktop] restart failed (' + e.message + '); reverting');
+      revert();
+      try { info = await startBackend(password); }
+      catch (e2) { setTimeout(() => { lockApp(); initExtra = { error: e2.message }; }, 50); throw fail('restart_failed', e2.message); }
+      setTimeout(() => openMain(info), 100);
+      throw fail('restart_failed', e.message);
+    }
+    setTimeout(() => openMain(info), 100); // after the IPC reply: the page is replaced (new origin)
+  } finally { restarting = false; }
+}
+handleMain('abx:getApiInfo', (args) => apiInfo(A.parseGetApiInfo(args).reveal));
+handleMain('abx:setApiAccess', async (args) => {
+  const a = A.parseSetApiAccess(args);
+  const cur = cfg.get('apiAccess') || {};
+  let curPort = A.DEFAULT_PORT; try { curPort = A.validatePort(cur.port); } catch { /* default */ }
+  const port = a.port !== undefined ? a.port : curPort;
+  if (a.enabled) {
+    if (!keyStore.available) throw fail('unavailable', 'Windows encrypted storage (DPAPI) is not available on this PC.');
+    const alreadyOnIt = backend.info && backend.info.fixedPort && Number(new URL(backend.info.api).port) === port;
+    if (!alreadyOnIt && !(await A.checkPortFree(port))) throw fail('port_in_use', `Port ${port} is already used by another program.`);
+  }
+  if ((cur.enabled === true) === a.enabled && (!a.enabled || (curPort === port && apiInfo(false).active))) return apiInfo(false); // nothing to do
+  if (!(await confirmStopRunning(mainWin, 'restarting the backend'))) throw fail('cancelled', 'Cancelled.');
+  const prev = cfg.get('apiAccess');
+  await restartWith(() => { if (a.enabled) keyStore.ensure(); cfg.set('apiAccess', { enabled: a.enabled, port }); }, () => cfg.set('apiAccess', prev));
+  return apiInfo(false);
+});
+handleMain('abx:rotateApiKey', async () => {
+  if (!keyStore.available) throw fail('unavailable', 'Windows encrypted storage (DPAPI) is not available on this PC.');
+  if ((cfg.get('apiAccess') || {}).enabled !== true) throw fail('disabled', 'Turn API access on first.');
+  if (!(await confirmStopRunning(mainWin, 'restarting the backend'))) throw fail('cancelled', 'Cancelled.');
+  await restartWith(() => { keyStore.create(); }, () => { /* the key file is replaced atomically; nothing to undo */ });
+  return apiInfo(false);
+});
+handleMain('abx:openLogs', async () => { await shell.openPath(logDir); return true; });
+handleMain('abx:openDataDir', async () => { await shell.openPath(dataDir); return true; });
+function loginItemOn() {
+  if (TEST || !PKG) return testLoginItem === true;
+  try { return app.getLoginItemSettings({ path: process.execPath, args: ['--hidden'] }).openAtLogin === true; } catch { return false; }
+}
+function shellInfo() {
+  const supported = PKG || TEST;
+  return {
+    keepInTray: cfg.get('keepInTray') === true, launchAtStartup: supported && loginItemOn(), trayAvailable: !!tray && !tray.isDestroyed(),
+    startupSupported: supported, startupReason: supported ? '' : 'Only available in the installed app.',
+  };
+}
+handleMain('abx:getShell', () => shellInfo());
+handleMain('abx:setShell', (args) => {
+  const s = A.parseSetShell(args);
+  if (s.launchAtStartup !== undefined && !(PKG || TEST)) throw fail('unsupported', 'Only available in the installed app.');
+  if (s.keepInTray !== undefined) cfg.set('keepInTray', s.keepInTray);
+  if (s.launchAtStartup !== undefined) {
+    cfg.set('launchAtStartup', s.launchAtStartup);
+    // Tests never touch the Windows Run key.
+    if (TEST) testLoginItem = s.launchAtStartup;
+    else app.setLoginItemSettings({ openAtLogin: s.launchAtStartup, path: process.execPath, args: s.launchAtStartup ? ['--hidden'] : [] });
+    log('[desktop] launch at startup ' + (s.launchAtStartup ? 'on' : 'off'));
+  }
+  return shellInfo();
+});
+ipcMain.on('abx:command-ready', (ev) => { if (fromMain(ev)) { cmdReady = true; flushCommand(); } });
+
 async function chooseEngine(parent) {
   const r = await dialog.showOpenDialog(parent && !parent.isDestroyed() ? parent : undefined, {
     title: 'Choose engine (chrome.exe)', properties: ['openFile'], filters: [{ name: 'chrome.exe', extensions: ['exe'] }],
@@ -263,7 +483,7 @@ function buildMenu() {
       { label: 'Choose engine (chrome.exe)...', click: () => chooseEngine(BrowserWindow.getFocusedWindow()) },
       { label: 'Forget saved password', click: () => cfg.set('savedPassword', null) },
       { type: 'separator' },
-      { label: 'Quit', accelerator: 'Alt+F4', click: async () => { if (mainWin && !mainWin.isDestroyed()) mainWin.close(); else { quitting = true; await backend.stop(15000); app.exit(0); } } },
+      { label: 'Quit', accelerator: 'CmdOrCtrl+Q', click: () => quitApp() },
     ] },
     { label: 'View', submenu: view },
     { label: 'Help', submenu: [
@@ -290,9 +510,24 @@ else {
     if (!quitting && backend.running) { e.preventDefault(); quitting = true; backend.stop(15000).finally(() => app.exit(0)); }
   });
   app.on('window-all-closed', () => { if (!quitting && !replacing) app.quit(); });
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     hardenSession();
     Menu.setApplicationMenu(buildMenu());
+    if (TEST) {
+      // Test-only inspection/control surface (exists only when the data dir is inside the OS temp dir).
+      globalThis.__abxTest = {
+        hasTray: () => !!tray && !tray.isDestroyed(), trayIconOk: () => trayIconOk,
+        trayTemplate: () => lastTrayTemplate.map((i) => ({ id: i.id, label: i.label, enabled: i.enabled !== false, type: i.type || 'normal' })),
+        trayClick: (id) => { const h = trayHandlers[id]; if (h) return h(); throw new Error('no such tray item ' + id); },
+        loginItem: () => testLoginItem, backendPid: () => backend.pid, mainVisible: () => !!mainWin && !mainWin.isDestroyed() && mainWin.isVisible(),
+        quitting: () => quitting,
+      };
+    }
+    // Windows login item (`--hidden`): unlock silently with the remembered password and stay in the tray.
+    if (START_HIDDEN && storeExists() && (TEST_PASSWORD || (cfg.get('savedPassword') && canRemember() && savedPassword()))) {
+      try { const pw = TEST_PASSWORD || savedPassword(); openMain(await startBackend(pw), { hidden: true }); log('[desktop] started hidden (login item)'); return; }
+      catch (e) { log('[desktop] hidden start failed: ' + e.message); }
+    }
     showUnlock();
   });
 }

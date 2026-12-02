@@ -219,3 +219,16 @@ export function describePresets(): PresetInfo[] {
     };
   });
 }
+
+// ---------- mobile devices (Batch 5, additive): NOT in LIST, so seeded desktop generation and the goldens are unchanged ----------
+import { describeMobilePresets as describeMobile, type MobileFamily as MobFamily, type MobilePresetInfo as MobInfo } from './mobilePresets.js';
+export { MOBILE_PRESETS, getMobileDevice, isMobilePresetId, mobilePresetIds, describeMobilePresets, MOBILE_LIMITATIONS } from './mobilePresets.js';
+export type { MobileDevice, MobileFamily, MobilePresetInfo } from './mobilePresets.js';
+
+/** Desktop + mobile catalogue; mobile entries carry `mobile: true` and family 'android' | 'ios'. `describePresets()` itself stays desktop-only. */
+export function describeAllPresets(o: { family?: PresetFamily | MobFamily } = {}): Array<PresetInfo | MobInfo> {
+  const f = o.family;
+  const desktop: Array<PresetInfo | MobInfo> = !f || f === 'windows' || f === 'macos' || f === 'linux' ? describePresets().filter((p) => !f || p.family === f) : [];
+  const mobile: Array<PresetInfo | MobInfo> = !f || f === 'android' || f === 'ios' ? describeMobile(f as MobFamily | undefined) : [];
+  return [...desktop, ...mobile];
+}

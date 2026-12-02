@@ -1,7 +1,9 @@
+import './locales/index.js'; // MUST stay first: registers catalogs + picks the startup language before any t() runs
 import './core/i18n.js'; // t(key, englishDefault, vars): every user-visible string goes through it
 import './core/css.js'; // feature stylesheets: features call loadCss('<name>') from core/css.js
 // ABX manager UI bootstrap. Vanilla ES modules, no inline scripts. All user data is rendered via textContent only.
 // Layout: core/ (api, state, dom, toast, dialog, store, session, ...), views/, dialogs/, features/ (plug-ins), registry.js.
+import { applyStatic } from './core/i18n.js';
 import { state } from './core/state.js';
 import { $, hydrateIcons } from './core/dom.js';
 import './core/dialog.js'; // secrets are wiped from every dialog on close
@@ -31,6 +33,7 @@ import './dialogs/bulk-import.js';
 import './dialogs/sessions.js';
 import './dialogs/security.js';
 import './dialogs/settings.js';
+import './dialogs/language.js'; // language picker (sidebar footer + Settings panel)
 // plug-in features (see features/index.js)
 import './features/index.js';
 
@@ -48,6 +51,7 @@ function start() {
   buildSidebar();
   runInits();
   hydrateIcons();
+  applyStatic(document); // data-i18n markup of index.html
 
   // Token from URL fragment (never sent to the server), then scrubbed from the address bar.
   const m = /(?:^#|&)token=([^&]+)/.exec(location.hash);

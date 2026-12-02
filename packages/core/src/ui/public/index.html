@@ -4,51 +4,51 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>ABX Profile Manager</title>
+  <title data-i18n="html.app.title">ABX Profile Manager</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <a class="skip" href="#main">Skip to content</a>
+  <a class="skip" href="#main" data-i18n="html.app.skip">Skip to content</a>
   <div class="shell" id="shell">
-    <aside class="sidebar" aria-label="Navigation">
-      <div class="brand"><span class="brand-mark" data-icon="logo"></span><span class="brand-name">ABX Profiles</span></div>
-      <nav class="nav" id="nav-views" aria-label="Views"></nav>
-      <p class="navhead">Tools</p>
-      <nav class="nav" id="nav-tools" aria-label="Tools"></nav>
-      <div class="sidefoot"><button type="button" id="btn-logout" class="navbtn" hidden><span class="ico" data-icon="logout"></span><span class="lbl">Forget token</span></button></div>
+    <aside class="sidebar" aria-label="Navigation" data-i18n-aria="html.nav.aria">
+      <div class="brand"><span class="brand-mark" data-icon="logo"></span><span class="brand-name" data-i18n="html.nav.brand">ABX Profiles</span></div>
+      <nav class="nav" id="nav-views" aria-label="Views" data-i18n-aria="html.nav.views"></nav>
+      <p class="navhead" data-i18n="html.nav.tools">Tools</p>
+      <nav class="nav" id="nav-tools" aria-label="Tools" data-i18n-aria="html.nav.tools"></nav>
+      <div class="sidefoot"><button type="button" id="btn-logout" class="navbtn" hidden><span class="ico" data-icon="logout"></span><span class="lbl" data-i18n="html.nav.logout">Forget token</span></button></div>
     </aside>
 
     <div class="content">
       <header class="topbar" id="topbar" role="search">
-        <div class="search"><span class="ico" data-icon="search"></span><input id="q" type="search" placeholder="Search name, notes, tag" aria-label="Search profiles"></div>
-        <select id="f-group" aria-label="Group"><option value="">All groups</option></select>
-        <select id="f-tag" aria-label="Tag"><option value="">All tags</option></select>
-        <select id="f-sort" aria-label="Sort">
-          <option value="name">Sort: Name</option>
-          <option value="recent">Sort: Newest</option>
-          <option value="running">Sort: Running first</option>
-          <option value="group">Sort: Group</option>
+        <div class="search"><span class="ico" data-icon="search"></span><input id="q" type="search" placeholder="Search name, notes, tag" data-i18n-placeholder="html.top.search-ph" aria-label="Search profiles" data-i18n-aria="html.top.search-aria"></div>
+        <select id="f-group" aria-label="Group" data-i18n-aria="html.top.group"><option value="" data-i18n="html.top.all-groups">All groups</option></select>
+        <select id="f-tag" aria-label="Tag" data-i18n-aria="html.top.tag"><option value="" data-i18n="html.top.all-tags">All tags</option></select>
+        <select id="f-sort" aria-label="Sort" data-i18n-aria="html.top.sort">
+          <option value="name" data-i18n="html.top.sort-name">Sort: Name</option>
+          <option value="recent" data-i18n="html.top.sort-recent">Sort: Newest</option>
+          <option value="running" data-i18n="html.top.sort-running">Sort: Running first</option>
+          <option value="group" data-i18n="html.top.sort-group">Sort: Group</option>
         </select>
-        <div class="seg" role="group" aria-label="View mode">
-          <button type="button" id="btn-view-grid" class="segbtn" aria-pressed="true" aria-label="Card view" title="Card view"><span class="ico" data-icon="grid"></span></button>
-          <button type="button" id="btn-view-list" class="segbtn" aria-pressed="false" aria-label="List view" title="List view"><span class="ico" data-icon="list"></span></button>
+        <div class="seg" role="group" aria-label="View mode" data-i18n-aria="html.top.view-mode">
+          <button type="button" id="btn-view-grid" class="segbtn" aria-pressed="true" aria-label="Card view" title="Card view" data-i18n-aria="html.top.view-cards" data-i18n-title="html.top.view-cards"><span class="ico" data-icon="grid"></span></button>
+          <button type="button" id="btn-view-list" class="segbtn" aria-pressed="false" aria-label="List view" title="List view" data-i18n-aria="html.top.view-list" data-i18n-title="html.top.view-list"><span class="ico" data-icon="list"></span></button>
         </div>
-        <button type="button" id="btn-refresh" class="iconbtn" aria-label="Refresh" title="Refresh"><span class="ico" data-icon="refresh"></span></button>
-        <button type="button" id="btn-quick" class="secondary" title="A temporary profile that is wiped when it stops">Temp profile</button>
-        <button type="button" id="btn-new" class="primary"><span class="ico" data-icon="plus"></span><span>Add profile</span></button>
+        <button type="button" id="btn-refresh" class="iconbtn" aria-label="Refresh" title="Refresh" data-i18n-aria="html.top.refresh" data-i18n-title="html.top.refresh"><span class="ico" data-icon="refresh"></span></button>
+        <button type="button" id="btn-quick" class="secondary" title="A temporary profile that is wiped when it stops" data-i18n-title="html.top.temp-title"><span data-i18n="html.top.temp">Temp profile</span></button>
+        <button type="button" id="btn-new" class="primary"><span class="ico" data-icon="plus"></span><span data-i18n="html.top.add">Add profile</span></button>
       </header>
 
       <div id="engine-warn" class="warn" role="alert" hidden>
-        <strong>Stock engine in use.</strong> Profiles run on a stock Chromium: fingerprints are only emulated through DevTools (consistency, not detection resistance), so sites can still tell profiles apart or detect automation. Use a patched engine if that matters.
+        <strong data-i18n="html.warn.title">Stock engine in use.</strong> <span data-i18n="html.warn.text">Profiles run on a stock Chromium: fingerprints are only emulated through DevTools (consistency, not detection resistance), so sites can still tell profiles apart or detect automation. Use a patched engine if that matters.</span>
       </div>
 
       <main id="main" tabindex="-1">
         <section id="login" hidden>
           <form id="login-form" autocomplete="off">
-            <h2>Session token</h2>
-            <p>Paste the session token printed when the UI server started (or open the printed URL).</p>
-            <label>Token <input id="token-input" type="password" required autocomplete="off" spellcheck="false"></label>
-            <button type="submit" class="primary">Connect</button>
+            <h2 data-i18n="html.login.title">Session token</h2>
+            <p data-i18n="html.login.text">Paste the session token printed when the UI server started (or open the printed URL).</p>
+            <label><span data-i18n="html.login.token">Token</span> <input id="token-input" type="password" required autocomplete="off" spellcheck="false"></label>
+            <button type="submit" class="primary" data-i18n="html.login.connect">Connect</button>
           </form>
         </section>
 
@@ -59,17 +59,17 @@
             <span id="bulk-count"></span>
           </div>
 
-          <div class="selbar"><label class="inline"><input type="checkbox" id="sel-all" aria-label="Select all"> <span>Select all</span></label><span id="count-label" class="hint"></span></div>
+          <div class="selbar"><label class="inline"><input type="checkbox" id="sel-all" aria-label="Select all" data-i18n-aria="html.list.select-all"> <span data-i18n="html.list.select-all">Select all</span></label><span id="count-label" class="hint"></span></div>
 
-          <div id="cards" class="grid" aria-label="Profiles"></div>
+          <div id="cards" class="grid" aria-label="Profiles" data-i18n-aria="html.list.profiles"></div>
 
           <div class="tablewrap" id="listwrap" hidden>
             <table id="tbl">
               <thead>
                 <tr>
-                  <th scope="col"><span class="sr-only">Select</span></th>
-                  <th scope="col">Name</th><th scope="col">Hardware</th><th scope="col">Proxy</th><th scope="col">Tags</th>
-                  <th scope="col">Status</th><th scope="col">Actions</th>
+                  <th scope="col"><span class="sr-only" data-i18n="html.list.select">Select</span></th>
+                  <th scope="col" data-i18n="html.list.name">Name</th><th scope="col" data-i18n="html.list.hardware">Hardware</th><th scope="col" data-i18n="html.list.proxy">Proxy</th><th scope="col" data-i18n="html.list.tags">Tags</th>
+                  <th scope="col" data-i18n="html.list.status">Status</th><th scope="col" data-i18n="html.list.actions">Actions</th>
                 </tr>
               </thead>
               <tbody id="rows"></tbody>
@@ -78,353 +78,353 @@
 
           <div id="empty" class="empty" hidden>
             <div id="empty-art" class="empty-art" aria-hidden="true"></div>
-            <h2 id="empty-title">No profiles yet</h2>
-            <p id="empty-text" class="hint">Each profile is its own browser identity with a coherent hardware fingerprint, its own proxy and its own data.</p>
-            <button type="button" id="btn-empty-create" class="primary big">Create your first profile</button>
+            <h2 id="empty-title" data-i18n="html.empty.title">No profiles yet</h2>
+            <p id="empty-text" class="hint" data-i18n="html.empty.text">Each profile is its own browser identity with a coherent hardware fingerprint, its own proxy and its own data.</p>
+            <button type="button" id="btn-empty-create" class="primary big" data-i18n="html.empty.create">Create your first profile</button>
           </div>
         </section>
 
     <section id="view-history" hidden>
       <div class="toolbar">
-        <label>Profile <select id="h-profile"><option value="">All</option></select></label>
-        <label>Action <select id="h-action"><option value="">All</option></select></label>
-        <button type="button" id="h-refresh" class="primary">Refresh</button>
+        <label><span data-i18n="html.history.profile">Profile</span> <select id="h-profile"><option value="" data-i18n="html.history.all">All</option></select></label>
+        <label><span data-i18n="html.history.action">Action</span> <select id="h-action"><option value="" data-i18n="html.history.all">All</option></select></label>
+        <button type="button" id="h-refresh" class="primary" data-i18n="html.history.refresh">Refresh</button>
       </div>
-      <p class="hint">Recorded automatically for create, start, stop, edits, trash/restore and cookie import/export. Cookie values and passwords are never recorded.</p>
+      <p class="hint" data-i18n="html.history.hint">Recorded automatically for create, start, stop, edits, trash/restore and cookie import/export. Cookie values and passwords are never recorded.</p>
       <div class="tablewrap" id="h-table"></div>
     </section>
 
     <section id="view-templates" hidden>
       <form id="tpl-form" class="card" autocomplete="off">
-        <h2>New template</h2>
+        <h2 data-i18n="html.tpl.title">New template</h2>
         <div class="row">
-          <label>Name <input id="t-name" required maxlength="100"></label>
-          <label>Profile name pattern <input id="t-pattern" maxlength="200" placeholder="Shop {{COUNT.ID}}"></label>
-          <label>OS
-            <select id="t-os"><option value="windows">Windows</option><option value="macos">macOS</option><option value="linux">Linux</option></select>
+          <label><span data-i18n="html.tpl.name">Name</span> <input id="t-name" required maxlength="100"></label>
+          <label><span data-i18n="html.tpl.pattern">Profile name pattern</span> <input id="t-pattern" maxlength="200" placeholder="Shop {{COUNT.ID}}" data-i18n-ok></label>
+          <label><span data-i18n="html.tpl.os">OS</span>
+            <select id="t-os"><option value="windows" data-i18n-ok>Windows</option><option value="macos" data-i18n-ok>macOS</option><option value="linux" data-i18n-ok>Linux</option></select>
           </label>
-          <label>Group <input id="t-group" maxlength="200"></label>
-          <label>Tags (comma separated) <input id="t-tags"></label>
+          <label><span data-i18n="html.tpl.group">Group</span> <input id="t-group" maxlength="200"></label>
+          <label><span data-i18n="html.tpl.tags">Tags (comma separated)</span> <input id="t-tags"></label>
         </div>
-        <label>Start URLs (one per line, http/https) <textarea id="t-urls" rows="2" class="mono"></textarea></label>
-        <label>Notes <textarea id="t-notes" rows="2"></textarea></label>
-        <p class="hint">Templates cannot hold proxy credentials; assign proxies separately.</p>
+        <label><span data-i18n="html.tpl.urls">Start URLs (one per line, http/https)</span> <textarea id="t-urls" rows="2" class="mono"></textarea></label>
+        <label><span data-i18n="html.tpl.notes">Notes</span> <textarea id="t-notes" rows="2"></textarea></label>
+        <p class="hint" data-i18n="html.tpl.hint">Templates cannot hold proxy credentials; assign proxies separately.</p>
         <p id="t-err" class="err" role="alert"></p>
-        <div class="actions"><button type="submit" class="primary">Save template</button></div>
+        <div class="actions"><button type="submit" class="primary" data-i18n="html.tpl.save">Save template</button></div>
       </form>
       <div class="tablewrap" id="t-table"></div>
     </section>
 
     <section id="view-audit" hidden>
       <div class="toolbar">
-        <button type="button" id="a-refresh">Refresh</button>
-        <button type="button" id="a-verify" class="primary">Verify chain</button>
+        <button type="button" id="a-refresh" data-i18n="html.audit.refresh">Refresh</button>
+        <button type="button" id="a-verify" class="primary" data-i18n="html.audit.verify">Verify chain</button>
       </div>
       <p id="a-chain" role="status"></p>
       <div class="tablewrap" id="a-table"></div>
     </section>
       </main>
       <footer class="statusbar" id="statusbar" role="contentinfo">
-        <span id="sb-engine">Engine: ...</span>
-        <span id="sb-running">0 running</span>
+        <span id="sb-engine" data-i18n="html.status.engine">Engine: ...</span>
+        <span id="sb-running" data-i18n="html.status.running">0 running</span>
         <span id="sb-conn" class="hint"></span>
       </footer>
     </div>
   </div>
 
-  <div id="toasts" class="toasts" role="region" aria-label="Notifications" aria-live="polite"></div>
+  <div id="toasts" class="toasts" role="region" aria-label="Notifications" data-i18n-aria="html.toasts.aria" aria-live="polite"></div>
 
   <dialog id="dlg-create" aria-labelledby="cr-title">
     <form id="cr-form" method="dialog" autocomplete="off">
-      <h2 id="cr-title">Add profile</h2>
+      <h2 id="cr-title" data-i18n="html.create.title">Add profile</h2>
       <div class="cr-head">
         <div id="cr-avatar" class="avatar big" aria-hidden="true"></div>
-        <label class="grow">Name <input id="cr-name" required maxlength="200" autocomplete="off" placeholder="e.g. Shop account 1"></label>
+        <label class="grow"><span data-i18n="html.create.name">Name</span> <input id="cr-name" required maxlength="200" autocomplete="off" placeholder="e.g. Shop account 1" data-i18n-placeholder="html.create.name-ph"></label>
       </div>
       <fieldset class="swatches-box">
-        <legend>Color</legend>
-        <div id="cr-swatches" class="swatches" role="radiogroup" aria-label="Profile color"></div>
+        <legend data-i18n="html.create.color">Color</legend>
+        <div id="cr-swatches" class="swatches" role="radiogroup" aria-label="Profile color" data-i18n-aria="html.create.color-aria"></div>
       </fieldset>
-      <label>Hardware preset <select id="cr-preset"></select></label>
+      <label><span data-i18n="html.create.preset">Hardware preset</span> <select id="cr-preset"></select></label>
       <p id="cr-preset-hint" class="hint"></p>
-      <label>Proxy (optional)
+      <label><span data-i18n="html.create.proxy">Proxy (optional)</span>
         <div class="row nowrap">
-          <input id="cr-proxy" class="grow" spellcheck="false" autocomplete="off" placeholder="host:port, host:port:user:pass, user:pass@host:port, socks5://user:pass@host:port">
-          <button type="button" id="cr-proxy-test">Test proxy</button>
+          <input id="cr-proxy" class="grow" spellcheck="false" autocomplete="off" placeholder="host:port, host:port:user:pass, user:pass@host:port, socks5://user:pass@host:port" data-i18n-ok>
+          <button type="button" id="cr-proxy-test" data-i18n="html.create.proxy-test">Test proxy</button>
         </div>
       </label>
       <p id="cr-proxy-result" class="hint" role="status"></p>
       <fieldset class="seg-field">
-        <legend>Window mode</legend>
-        <label class="inline"><input type="radio" name="cr-wm" id="cr-wm-natural" value="natural" checked> <span><strong>Natural window</strong> - normal, resizable browsing</span></label>
-        <label class="inline"><input type="radio" name="cr-wm" id="cr-wm-emulated" value="emulated"> <span><strong>Emulated screen</strong> - fixed to the preset's screen size</span></label>
+        <legend data-i18n="html.create.wm">Window mode</legend>
+        <label class="inline"><input type="radio" name="cr-wm" id="cr-wm-natural" value="natural" checked> <span><strong data-i18n="html.create.wm-natural">Natural window</strong> <span data-i18n="html.create.wm-natural-text">- normal, resizable browsing</span></span></label>
+        <label class="inline"><input type="radio" name="cr-wm" id="cr-wm-emulated" value="emulated"> <span><strong data-i18n="html.create.wm-emulated">Emulated screen</strong> <span data-i18n="html.create.wm-emulated-text">- fixed to the preset's screen size</span></span></label>
       </fieldset>
       <details id="cr-more">
-        <summary>More options</summary>
+        <summary data-i18n="html.create.more">More options</summary>
         <div class="more">
-          <label>Notes <textarea id="cr-notes" rows="2"></textarea></label>
-          <label>Tags (comma separated) <input id="cr-tags"></label>
-          <label>Group <input id="cr-group" maxlength="100"></label>
+          <label><span data-i18n="html.create.notes">Notes</span> <textarea id="cr-notes" rows="2"></textarea></label>
+          <label><span data-i18n="html.create.tags">Tags (comma separated)</span> <input id="cr-tags"></label>
+          <label><span data-i18n="html.create.group">Group</span> <input id="cr-group" maxlength="100"></label>
         </div>
       </details>
       <p id="cr-err" class="err" role="alert"></p>
       <div class="actions">
-        <button type="button" id="cr-cancel">Cancel</button>
-        <button type="submit" id="cr-create">Create</button>
-        <button type="button" id="cr-launch" class="primary">Create &amp; launch</button>
+        <button type="button" id="cr-cancel" data-i18n="html.create.cancel">Cancel</button>
+        <button type="submit" id="cr-create" data-i18n="html.create.create">Create</button>
+        <button type="button" id="cr-launch" class="primary" data-i18n="html.create.launch">Create &amp; launch</button>
       </div>
     </form>
   </dialog>
 
   <dialog id="dlg" aria-labelledby="dlg-title">
     <form id="pform" method="dialog" autocomplete="off">
-      <h2 id="dlg-title">Profile</h2>
-      <label>Name <input id="p-name" required maxlength="200"></label>
-      <label>OS
-        <select id="p-os"><option value="windows">Windows</option><option value="macos">macOS</option><option value="linux">Linux</option></select>
+      <h2 id="dlg-title" data-i18n="html.edit.title">Profile</h2>
+      <label><span data-i18n="html.edit.name">Name</span> <input id="p-name" required maxlength="200"></label>
+      <label><span data-i18n="html.edit.os">OS</span>
+        <select id="p-os"><option value="windows" data-i18n-ok>Windows</option><option value="macos" data-i18n-ok>macOS</option><option value="linux" data-i18n-ok>Linux</option></select>
       </label>
-      <label>Color <input id="p-color" type="color" value="#3b82f6"></label>
-      <label>Window mode
-        <select id="p-wm"><option value="natural">Natural window (resizable)</option><option value="emulated">Emulated screen</option></select>
+      <label><span data-i18n="html.edit.color">Color</span> <input id="p-color" type="color" value="#3b82f6"></label>
+      <label><span data-i18n="html.edit.wm">Window mode</span>
+        <select id="p-wm"><option value="natural" data-i18n="html.edit.wm-natural">Natural window (resizable)</option><option value="emulated" data-i18n="html.edit.wm-emulated">Emulated screen</option></select>
       </label>
-      <label>Group <input id="p-group" maxlength="100"></label>
-      <label>Label (status) <select id="p-status"><option value="">(none)</option></select></label>
-      <label>Tags (comma separated) <input id="p-tags"></label>
-      <label>Notes <textarea id="p-notes" rows="3"></textarea></label>
-      <label>Proxy <input id="p-proxy" placeholder="socks5://user:pass@host:1080 or host:port:user:pass" spellcheck="false"></label>
-      <p class="hint">Leave empty for no proxy. When editing, an unchanged proxy keeps its stored password.</p>
-      <label>Start pages (one per line, max 10, http/https) <textarea id="p-startpages" rows="3" class="mono" spellcheck="false"></textarea></label>
-      <label>Bookmarks (one per line: title | url | folder) <textarea id="p-bookmarks" rows="3" class="mono" spellcheck="false"></textarea></label>
+      <label><span data-i18n="html.edit.group">Group</span> <input id="p-group" maxlength="100"></label>
+      <label><span data-i18n="html.edit.status">Label (status)</span> <select id="p-status"><option value="" data-i18n="html.edit.none">(none)</option></select></label>
+      <label><span data-i18n="html.edit.tags">Tags (comma separated)</span> <input id="p-tags"></label>
+      <label><span data-i18n="html.edit.notes">Notes</span> <textarea id="p-notes" rows="3"></textarea></label>
+      <label><span data-i18n="html.edit.proxy">Proxy</span> <input id="p-proxy" placeholder="socks5://user:pass@host:1080 or host:port:user:pass" data-i18n-placeholder="html.edit.proxy-ph" spellcheck="false"></label>
+      <p class="hint" data-i18n="html.edit.proxy-hint">Leave empty for no proxy. When editing, an unchanged proxy keeps its stored password.</p>
+      <label><span data-i18n="html.edit.startpages">Start pages (one per line, max 10, http/https)</span> <textarea id="p-startpages" rows="3" class="mono" spellcheck="false"></textarea></label>
+      <label><span data-i18n="html.edit.bookmarks">Bookmarks (one per line: title | url | folder)</span> <textarea id="p-bookmarks" rows="3" class="mono" spellcheck="false"></textarea></label>
       <fieldset>
-        <legend>Extensions</legend>
+        <legend data-i18n="html.edit.extensions">Extensions</legend>
         <div id="p-ext"></div>
-        <p id="p-ext-empty" class="hint">No extensions installed.</p>
+        <p id="p-ext-empty" class="hint" data-i18n="html.ext.none">No extensions installed.</p>
       </fieldset>
       <p id="p-err" class="err" role="alert"></p>
       <div class="actions">
-        <button type="button" id="p-cancel">Cancel</button>
-        <button type="submit" class="primary" id="p-save">Save</button>
+        <button type="button" id="p-cancel" data-i18n="html.edit.cancel">Cancel</button>
+        <button type="submit" class="primary" id="p-save" data-i18n="html.edit.save">Save</button>
       </div>
     </form>
   </dialog>
 
   <dialog id="dlg-cdp" aria-labelledby="cdp-title">
-    <h2 id="cdp-title">CDP endpoint</h2>
+    <h2 id="cdp-title" data-i18n="html.cdp.title">CDP endpoint</h2>
     <p id="cdp-name"></p>
-    <input id="cdp-url" readonly aria-label="CDP WebSocket endpoint">
+    <input id="cdp-url" readonly aria-label="CDP WebSocket endpoint" data-i18n-aria="html.cdp.aria">
     <div class="actions">
-      <button type="button" id="cdp-copy">Copy</button>
-      <button type="button" id="cdp-close" class="primary">Close</button>
+      <button type="button" id="cdp-copy" data-i18n="html.cdp.copy">Copy</button>
+      <button type="button" id="cdp-close" class="primary" data-i18n="html.cdp.close">Close</button>
     </div>
   </dialog>
 
   <dialog id="dlg-proxy" class="wide" aria-labelledby="px-title">
-    <h2 id="px-title">Proxies: check and assign</h2>
-    <label>Proxy list (one per line: host:port, host:port:user:pass, scheme://user:pass@host:port)
+    <h2 id="px-title" data-i18n="html.px.title">Proxies: check and assign</h2>
+    <label><span data-i18n="html.px.list">Proxy list (one per line: host:port, host:port:user:pass, scheme://user:pass@host:port)</span>
       <textarea id="px-text" rows="6" class="mono" spellcheck="false" autocomplete="off"></textarea>
     </label>
-    <p class="hint">Passwords are sent to the local API only and are never shown again. Max 50 proxies per check.</p>
+    <p class="hint" data-i18n="html.px.hint">Passwords are sent to the local API only and are never shown again. Max 50 proxies per check.</p>
     <div class="row">
-      <button type="button" id="px-parse">Parse</button>
-      <button type="button" id="px-check" class="primary">Check</button>
+      <button type="button" id="px-parse" data-i18n="html.px.parse">Parse</button>
+      <button type="button" id="px-check" class="primary" data-i18n="html.px.check">Check</button>
     </div>
     <div class="tablewrap" id="px-results"></div>
     <fieldset>
-      <legend>Assign to selected profiles</legend>
+      <legend data-i18n="html.px.assign-title">Assign to selected profiles</legend>
       <p id="px-sel" class="hint"></p>
       <div class="row">
-        <label>Mode
-          <select id="px-mode"><option value="everyN">Every N profiles share one proxy (in order)</option><option value="random">Random</option></select>
+        <label><span data-i18n="html.px.mode">Mode</span>
+          <select id="px-mode"><option value="everyN" data-i18n="html.px.mode-everyn">Every N profiles share one proxy (in order)</option><option value="random" data-i18n="html.px.mode-random">Random</option></select>
         </label>
-        <label>N <input id="px-n" type="number" min="1" max="10000" value="1"></label>
-        <label class="inline"><input id="px-working" type="checkbox"> Only working proxies (checks them first)</label>
-        <button type="button" id="px-assign" class="primary">Assign</button>
+        <label><span data-i18n="html.px.n">N</span> <input id="px-n" type="number" min="1" max="10000" value="1"></label>
+        <label class="inline"><input id="px-working" type="checkbox"> <span data-i18n="html.px.working">Only working proxies (checks them first)</span></label>
+        <button type="button" id="px-assign" class="primary" data-i18n="html.px.assign">Assign</button>
       </div>
     </fieldset>
     <p id="px-msg" role="status"></p>
-    <div class="actions"><button type="button" id="px-close">Close</button></div>
+    <div class="actions"><button type="button" id="px-close" data-i18n="html.px.close">Close</button></div>
   </dialog>
 
   <dialog id="dlg-import" class="wide" aria-labelledby="im-title">
-    <h2 id="im-title">Bulk import profiles</h2>
-    <p class="hint">CSV / TSV / TXT with a header row (name, group, tags, notes, proxy, urls, login, email, os) or the default column order. Up to 1000 rows.</p>
-    <label>Load a file <input id="im-file" type="file" accept=".csv,.tsv,.txt,.xlsx,text/plain,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>
-    <label>Or paste text <textarea id="im-text" rows="8" class="mono" spellcheck="false" autocomplete="off"></textarea></label>
+    <h2 id="im-title" data-i18n="html.im.title">Bulk import profiles</h2>
+    <p class="hint" data-i18n="html.im.hint">CSV / TSV / TXT with a header row (name, group, tags, notes, proxy, urls, login, email, os) or the default column order. Up to 1000 rows.</p>
+    <label><span data-i18n="html.im.file">Load a file</span> <input id="im-file" type="file" accept=".csv,.tsv,.txt,.xlsx,text/plain,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>
+    <label><span data-i18n="html.im.text">Or paste text</span> <textarea id="im-text" rows="8" class="mono" spellcheck="false" autocomplete="off"></textarea></label>
     <div class="row">
-      <label>Delimiter
-        <select id="im-delim"><option value="">Auto-detect</option><option value=",">Comma</option><option value="tab">Tab</option><option value=";">Semicolon</option><option value="|">Pipe</option></select>
+      <label><span data-i18n="html.im.delim">Delimiter</span>
+        <select id="im-delim"><option value="" data-i18n="html.im.delim-auto">Auto-detect</option><option value="," data-i18n="html.im.delim-comma">Comma</option><option value="tab" data-i18n="html.im.delim-tab">Tab</option><option value=";" data-i18n="html.im.delim-semi">Semicolon</option><option value="|" data-i18n="html.im.delim-pipe">Pipe</option></select>
       </label>
-      <label>Default name (when a row has none) <input id="im-default" maxlength="100" placeholder="Profile {{COUNT.ID}}"></label>
-      <button type="button" id="im-dry">Validate only</button>
-      <button type="button" id="im-go" class="primary">Import</button>
+      <label><span data-i18n="html.im.default">Default name (when a row has none)</span> <input id="im-default" maxlength="100" placeholder="Profile {{COUNT.ID}}" data-i18n-ok></label>
+      <button type="button" id="im-dry" data-i18n="html.im.dry">Validate only</button>
+      <button type="button" id="im-go" class="primary" data-i18n="html.im.go">Import</button>
     </div>
     <p id="im-msg" role="status"></p>
     <ul id="im-errors" class="plain"></ul>
-    <div class="actions"><button type="button" id="im-close">Close</button></div>
+    <div class="actions"><button type="button" id="im-close" data-i18n="html.im.close">Close</button></div>
   </dialog>
 
   <dialog id="dlg-cookies" class="wide" aria-labelledby="ck-title">
-    <h2 id="ck-title">Cookies</h2>
+    <h2 id="ck-title" data-i18n="html.ck.title">Cookies</h2>
     <p id="ck-name"></p>
-    <p class="hint">The profile must be running. Cookie data contains session secrets: do not share it.</p>
+    <p class="hint" data-i18n="html.ck.hint">The profile must be running. Cookie data contains session secrets: do not share it.</p>
     <div class="row">
-      <label>Format
-        <select id="ck-format"><option value="json">JSON</option><option value="netscape">Netscape cookies.txt</option><option value="header">Name=Value header</option></select>
+      <label><span data-i18n="html.ck.format">Format</span>
+        <select id="ck-format"><option value="json" data-i18n-ok>JSON</option><option value="netscape" data-i18n-ok>Netscape cookies.txt</option><option value="header" data-i18n="html.ck.format-header">Name=Value header</option></select>
       </label>
-      <button type="button" id="ck-export" class="primary">Export</button>
-      <button type="button" id="ck-copy">Copy</button>
+      <button type="button" id="ck-export" class="primary" data-i18n="html.ck.export">Export</button>
+      <button type="button" id="ck-copy" data-i18n="html.ck.copy">Copy</button>
     </div>
-    <label>Exported <textarea id="ck-out" rows="6" class="mono" readonly spellcheck="false"></textarea></label>
-    <label>Import (paste cookies; format is auto-detected) <textarea id="ck-in" rows="6" class="mono" spellcheck="false" autocomplete="off"></textarea></label>
-    <div class="row"><button type="button" id="ck-import" class="primary">Import cookies</button></div>
+    <label><span data-i18n="html.ck.exported">Exported</span> <textarea id="ck-out" rows="6" class="mono" readonly spellcheck="false"></textarea></label>
+    <label><span data-i18n="html.ck.import-label">Import (paste cookies; format is auto-detected)</span> <textarea id="ck-in" rows="6" class="mono" spellcheck="false" autocomplete="off"></textarea></label>
+    <div class="row"><button type="button" id="ck-import" class="primary" data-i18n="html.ck.import">Import cookies</button></div>
     <p id="ck-msg" role="status"></p>
-    <div class="actions"><button type="button" id="ck-close">Close</button></div>
+    <div class="actions"><button type="button" id="ck-close" data-i18n="html.ck.close">Close</button></div>
   </dialog>
 
   <dialog id="dlg-status" aria-labelledby="st-title">
-    <h2 id="st-title">Profile statuses</h2>
+    <h2 id="st-title" data-i18n="html.st.title">Profile statuses</h2>
     <ul id="st-list" class="plain"></ul>
     <form id="st-form" class="row" autocomplete="off">
-      <label>New status <input id="st-name" maxlength="40" required></label>
-      <button type="submit" class="primary">Add</button>
+      <label><span data-i18n="html.st.new">New status</span> <input id="st-name" maxlength="40" required></label>
+      <button type="submit" class="primary" data-i18n="html.st.add">Add</button>
     </form>
     <p id="st-msg" role="status"></p>
-    <div class="actions"><button type="button" id="st-close">Close</button></div>
+    <div class="actions"><button type="button" id="st-close" data-i18n="html.st.close">Close</button></div>
   </dialog>
 
   <dialog id="dlg-ext" class="wide" aria-labelledby="ex-title">
-    <h2 id="ex-title">Extensions</h2>
-    <p class="hint">Installed only from a local .zip or unpacked folder on this machine. Nothing is downloaded or auto-updated. Extensions run inside your profiles: review every warning.</p>
+    <h2 id="ex-title" data-i18n="html.ex.title">Extensions</h2>
+    <p class="hint" data-i18n="html.ex.hint">Installed only from a local .zip or unpacked folder on this machine. Nothing is downloaded or auto-updated. Extensions run inside your profiles: review every warning.</p>
     <div id="ex-list"></div>
     <form id="ex-form" class="row" autocomplete="off">
-      <label>Source
-        <select id="ex-kind"><option value="zipPath">Local .zip file</option><option value="dir">Unpacked folder</option></select>
+      <label><span data-i18n="html.ex.source">Source</span>
+        <select id="ex-kind"><option value="zipPath" data-i18n="html.ex.kind-zip">Local .zip file</option><option value="dir" data-i18n="html.ex.kind-dir">Unpacked folder</option></select>
       </label>
-      <label>Absolute path <input id="ex-path" required maxlength="1024" spellcheck="false"></label>
-      <button type="submit" class="primary">Install</button>
+      <label><span data-i18n="html.ex.path">Absolute path</span> <input id="ex-path" required maxlength="1024" spellcheck="false"></label>
+      <button type="submit" class="primary" data-i18n="html.ex.install">Install</button>
     </form>
     <p id="ex-msg" role="status"></p>
-    <div class="actions"><button type="button" id="ex-close">Close</button></div>
+    <div class="actions"><button type="button" id="ex-close" data-i18n="html.ex.close">Close</button></div>
   </dialog>
 
   <dialog id="dlg-settings" class="wide" aria-labelledby="se-title">
-    <h2 id="se-title">Settings</h2>
+    <h2 id="se-title" data-i18n="html.se.title">Settings</h2>
     <form id="se-form" autocomplete="off">
       <fieldset>
-        <legend>Launching</legend>
-        <label class="inline"><input id="se-onebyone" type="checkbox"> Start profiles one at a time (queue). Takes effect immediately.</label>
+        <legend data-i18n="html.se.launching">Launching</legend>
+        <label class="inline"><input id="se-onebyone" type="checkbox"> <span data-i18n="html.se.onebyone">Start profiles one at a time (queue). Takes effect immediately.</span></label>
       </fieldset>
       <fieldset>
-        <legend>Trash</legend>
-        <label>Delete trashed profiles permanently after (days, 0 = never) <input id="se-trash" type="number" min="0" max="3650" step="1" required></label>
-        <p class="hint">Checked at startup and every hour. Expired profiles are deleted for good, including their browser data. Lowering this value can delete existing trash within the hour.</p>
+        <legend data-i18n="html.se.trash">Trash</legend>
+        <label><span data-i18n="html.se.trash-days">Delete trashed profiles permanently after (days, 0 = never)</span> <input id="se-trash" type="number" min="0" max="3650" step="1" required></label>
+        <p class="hint" data-i18n="html.se.trash-hint">Checked at startup and every hour. Expired profiles are deleted for good, including their browser data. Lowering this value can delete existing trash within the hour.</p>
       </fieldset>
       <p id="se-private" class="hint"></p>
-      <div class="row"><button type="submit" class="primary">Save settings</button></div>
+      <div class="row"><button type="submit" class="primary" data-i18n="html.se.save">Save settings</button></div>
     </form>
     <fieldset>
-      <legend>Proxy IP rotation</legend>
-      <p class="hint">Calls your proxy provider's "change IP" URL, once or on a schedule. The URL is stored encrypted and never shown again. Private, loopback and internal addresses are refused so this cannot be used to reach your own network.</p>
+      <legend data-i18n="html.se.rot-title">Proxy IP rotation</legend>
+      <p class="hint" data-i18n="html.se.rot-hint">Calls your proxy provider's "change IP" URL, once or on a schedule. The URL is stored encrypted and never shown again. Private, loopback and internal addresses are refused so this cannot be used to reach your own network.</p>
       <div id="rot-list"></div>
       <form id="rot-form" class="row" autocomplete="off">
-        <label>For
-          <select id="rot-kind"><option value="profile">A profile</option><option value="proxy">A proxy (host:port)</option></select>
+        <label><span data-i18n="html.se.rot-for">For</span>
+          <select id="rot-kind"><option value="profile" data-i18n="html.se.rot-profile">A profile</option><option value="proxy" data-i18n="html.se.rot-proxy">A proxy (host:port)</option></select>
         </label>
-        <label id="rot-profile-wrap">Profile <select id="rot-profile"></select></label>
-        <label id="rot-proxy-wrap" hidden>Proxy host:port <input id="rot-proxy" maxlength="300" spellcheck="false" placeholder="gate.example.com:7000"></label>
-        <label>Change-IP URL <input id="rot-url" type="password" required maxlength="2048" spellcheck="false" autocomplete="off"></label>
-        <label>Every (seconds, 60-86400; empty = manual only) <input id="rot-interval" type="number" min="60" max="86400" step="1"></label>
-        <button type="submit" class="primary">Add rotation</button>
+        <label id="rot-profile-wrap"><span data-i18n="html.se.rot-profile-label">Profile</span> <select id="rot-profile"></select></label>
+        <label id="rot-proxy-wrap" hidden><span data-i18n="html.se.rot-proxy-label">Proxy host:port</span> <input id="rot-proxy" maxlength="300" spellcheck="false" placeholder="gate.example.com:7000"></label>
+        <label><span data-i18n="html.se.rot-url">Change-IP URL</span> <input id="rot-url" type="password" required maxlength="2048" spellcheck="false" autocomplete="off"></label>
+        <label><span data-i18n="html.se.rot-every">Every (seconds, 60-86400; empty = manual only)</span> <input id="rot-interval" type="number" min="60" max="86400" step="1"></label>
+        <button type="submit" class="primary" data-i18n="html.se.rot-add">Add rotation</button>
       </form>
     </fieldset>
     <div id="se-panels"></div>
     <p id="se-msg" role="status"></p>
-    <div class="actions"><button type="button" id="se-close">Close</button></div>
+    <div class="actions"><button type="button" id="se-close" data-i18n="html.se.close">Close</button></div>
   </dialog>
 
   <dialog id="dlg-ls" class="wide" aria-labelledby="ls-title">
-    <h2 id="ls-title">localStorage</h2>
+    <h2 id="ls-title" data-i18n-ok>localStorage</h2>
     <p id="ls-name"></p>
-    <p class="hint">The profile must be running. Each origin is opened in a tab to read or write its localStorage. The data can contain session secrets: do not share it. Import is limited to 1 MB.</p>
-    <label>Origins to export (one per line, as scheme://host, e.g. https://shop) <textarea id="ls-origins" rows="3" class="mono" spellcheck="false" autocomplete="off"></textarea></label>
+    <p class="hint" data-i18n="html.ls.hint">The profile must be running. Each origin is opened in a tab to read or write its localStorage. The data can contain session secrets: do not share it. Import is limited to 1 MB.</p>
+    <label><span data-i18n="html.ls.origins">Origins to export (one per line, as scheme://host, e.g. https://shop)</span> <textarea id="ls-origins" rows="3" class="mono" spellcheck="false" autocomplete="off"></textarea></label>
     <div class="row">
-      <button type="button" id="ls-export" class="primary">Export</button>
-      <button type="button" id="ls-copy">Copy</button>
+      <button type="button" id="ls-export" class="primary" data-i18n="html.ls.export">Export</button>
+      <button type="button" id="ls-copy" data-i18n="html.ls.copy">Copy</button>
     </div>
-    <label>Exported <textarea id="ls-out" rows="6" class="mono" readonly spellcheck="false"></textarea></label>
-    <label>Import (JSON: [{"origin": "https://shop", "items": {"key": "value"}}]) <textarea id="ls-in" rows="6" class="mono" spellcheck="false" autocomplete="off"></textarea></label>
-    <div class="row"><button type="button" id="ls-import" class="primary">Import localStorage</button></div>
+    <label><span data-i18n="html.ls.exported">Exported</span> <textarea id="ls-out" rows="6" class="mono" readonly spellcheck="false"></textarea></label>
+    <label><span data-i18n="html.ls.import-label">Import (JSON: [{"origin": "https://shop", "items": {"key": "value"}}])</span> <textarea id="ls-in" rows="6" class="mono" spellcheck="false" autocomplete="off"></textarea></label>
+    <div class="row"><button type="button" id="ls-import" class="primary" data-i18n="html.ls.import">Import localStorage</button></div>
     <p id="ls-msg" role="status"></p>
-    <div class="actions"><button type="button" id="ls-close">Close</button></div>
+    <div class="actions"><button type="button" id="ls-close" data-i18n="html.ls.close">Close</button></div>
   </dialog>
 
   <dialog id="dlg-vault" class="wide" aria-labelledby="va-title">
-    <h2 id="va-title">Data vault</h2>
-    <p class="hint">The vault keeps each profile's browser data (logins, cookies, history) encrypted at rest and only unpacks it while the profile runs. Changing it needs the profile to be stopped. A profile with no setting of its own follows the global default; the global default applies from the next start.</p>
+    <h2 id="va-title" data-i18n="html.va.title">Data vault</h2>
+    <p class="hint" data-i18n="html.va.hint">The vault keeps each profile's browser data (logins, cookies, history) encrypted at rest and only unpacks it while the profile runs. Changing it needs the profile to be stopped. A profile with no setting of its own follows the global default; the global default applies from the next start.</p>
     <p id="va-global"></p>
     <div class="row">
-      <button type="button" id="va-global-on">Global default: on</button>
-      <button type="button" id="va-global-off">Global default: off</button>
+      <button type="button" id="va-global-on" data-i18n="html.va.global-on">Global default: on</button>
+      <button type="button" id="va-global-off" data-i18n="html.va.global-off">Global default: off</button>
     </div>
     <div id="va-attention"></div>
     <div id="va-list"></div>
     <p id="va-msg" role="status"></p>
-    <div class="actions"><button type="button" id="va-close">Close</button></div>
+    <div class="actions"><button type="button" id="va-close" data-i18n="html.va.close">Close</button></div>
   </dialog>
 
   <dialog id="dlg-sessions" class="wide" aria-labelledby="ss-title">
-    <h2 id="ss-title">Session bundles</h2>
-    <p class="hint">An encrypted .abxs file carries profiles and, optionally, their browser data (logged-in sessions). The file is written and read by the API server on this machine, so type an absolute path. The profiles must be stopped. Anyone with the file and its password gets the sessions: keep both safe.</p>
+    <h2 id="ss-title" data-i18n="html.ss.title">Session bundles</h2>
+    <p class="hint" data-i18n="html.ss.hint">An encrypted .abxs file carries profiles and, optionally, their browser data (logged-in sessions). The file is written and read by the API server on this machine, so type an absolute path. The profiles must be stopped. Anyone with the file and its password gets the sessions: keep both safe.</p>
     <form id="ss-export" autocomplete="off">
       <fieldset>
-        <legend>Export</legend>
+        <legend data-i18n="html.ss.export">Export</legend>
         <div id="ss-profiles" class="ext"></div>
-        <label>File path (absolute, ends in .abxs) <input id="ss-path" required maxlength="1024" spellcheck="false" placeholder="C:\backups\sessions.abxs"></label>
-        <label>Bundle password (min 8 characters) <input id="ss-pw" type="password" required minlength="8" maxlength="256" autocomplete="new-password" spellcheck="false"></label>
-        <label class="inline"><input id="ss-data" type="checkbox" checked> Include browser data (cookies, logins, extensions data). Unticked exports the profile settings only.</label>
-        <label>Max size per profile, MB (1-4096; empty = server default) <input id="ss-max" type="number" min="1" max="4096" step="1"></label>
-        <label>If a profile is bigger <select id="ss-over"><option value="error">Fail the export</option><option value="skip">Skip that profile</option></select></label>
-        <label class="inline"><input id="ss-overwrite" type="checkbox"> Overwrite the file if it exists</label>
-        <p class="hint">Large profiles take time and disk space: the data is archived, encrypted and written in one go. Exports of very large profiles can fail on the size cap; raise it or skip them.</p>
-        <div class="row"><button type="submit" class="primary" id="ss-export-go">Export</button></div>
+        <label><span data-i18n="html.ss.path">File path (absolute, ends in .abxs)</span> <input id="ss-path" required maxlength="1024" spellcheck="false" placeholder="C:\backups\sessions.abxs" data-i18n-ok></label>
+        <label><span data-i18n="html.ss.pw">Bundle password (min 8 characters)</span> <input id="ss-pw" type="password" required minlength="8" maxlength="256" autocomplete="new-password" spellcheck="false"></label>
+        <label class="inline"><input id="ss-data" type="checkbox" checked> <span data-i18n="html.ss.data">Include browser data (cookies, logins, extensions data). Unticked exports the profile settings only.</span></label>
+        <label><span data-i18n="html.ss.max">Max size per profile, MB (1-4096; empty = server default)</span> <input id="ss-max" type="number" min="1" max="4096" step="1"></label>
+        <label><span data-i18n="html.ss.over">If a profile is bigger</span> <select id="ss-over"><option value="error" data-i18n="html.ss.over-error">Fail the export</option><option value="skip" data-i18n="html.ss.over-skip">Skip that profile</option></select></label>
+        <label class="inline"><input id="ss-overwrite" type="checkbox"> <span data-i18n="html.ss.overwrite">Overwrite the file if it exists</span></label>
+        <p class="hint" data-i18n="html.ss.export-hint">Large profiles take time and disk space: the data is archived, encrypted and written in one go. Exports of very large profiles can fail on the size cap; raise it or skip them.</p>
+        <div class="row"><button type="submit" class="primary" id="ss-export-go" data-i18n="html.ss.export-go">Export</button></div>
       </fieldset>
     </form>
     <form id="ss-import" autocomplete="off">
       <fieldset>
-        <legend>Import</legend>
-        <label>File path <input id="ss-ipath" required maxlength="1024" spellcheck="false"></label>
-        <label>Bundle password <input id="ss-ipw" type="password" required maxlength="256" autocomplete="off" spellcheck="false"></label>
-        <p class="hint">Imported profiles are created as new profiles; name clashes get an "(imported)" suffix.</p>
-        <div class="row"><button type="submit" class="primary" id="ss-import-go">Import</button></div>
+        <legend data-i18n="html.ss.import">Import</legend>
+        <label><span data-i18n="html.ss.ipath">File path</span> <input id="ss-ipath" required maxlength="1024" spellcheck="false"></label>
+        <label><span data-i18n="html.ss.ipw">Bundle password</span> <input id="ss-ipw" type="password" required maxlength="256" autocomplete="off" spellcheck="false"></label>
+        <p class="hint" data-i18n="html.ss.import-hint">Imported profiles are created as new profiles; name clashes get an "(imported)" suffix.</p>
+        <div class="row"><button type="submit" class="primary" id="ss-import-go" data-i18n="html.ss.import-go">Import</button></div>
       </fieldset>
     </form>
     <div id="ss-result"></div>
     <p id="ss-msg" role="status"></p>
-    <div class="actions"><button type="button" id="ss-close">Close</button></div>
+    <div class="actions"><button type="button" id="ss-close" data-i18n="html.ss.close">Close</button></div>
   </dialog>
 
   <dialog id="dlg-security" aria-labelledby="sc-title">
-    <h2 id="sc-title">Security</h2>
-    <p>Store key derivation: <strong id="sc-kdf">...</strong></p>
+    <h2 id="sc-title" data-i18n="html.sc.title">Security</h2>
+    <p><span data-i18n="html.sc.kdf">Store key derivation:</span> <strong id="sc-kdf">...</strong></p>
     <p id="sc-hint" class="hint"></p>
     <form id="sc-form" autocomplete="off" hidden>
-      <label>Master password <input id="sc-pw" type="password" required maxlength="256" autocomplete="off" spellcheck="false"></label>
-      <div class="row"><button type="submit" class="primary" id="sc-upgrade">Upgrade to Argon2id</button></div>
+      <label><span data-i18n="html.sc.pw">Master password</span> <input id="sc-pw" type="password" required maxlength="256" autocomplete="off" spellcheck="false"></label>
+      <div class="row"><button type="submit" class="primary" id="sc-upgrade" data-i18n="html.sc.upgrade">Upgrade to Argon2id</button></div>
     </form>
     <p id="sc-msg" role="status"></p>
-    <div class="actions"><button type="button" id="sc-close">Close</button></div>
+    <div class="actions"><button type="button" id="sc-close" data-i18n="html.sc.close">Close</button></div>
   </dialog>
 
   <dialog id="dlg-pw" aria-labelledby="pw-title">
     <form id="pw-form" autocomplete="off">
-      <h2 id="pw-title">Profile password</h2>
+      <h2 id="pw-title" data-i18n="html.pw.title">Profile password</h2>
       <p id="pw-name"></p>
-      <label id="pw-old-wrap"><span id="pw-old-label">Password</span> <input id="pw-old" type="password" autocomplete="off" spellcheck="false" maxlength="256"></label>
-      <label id="pw-new-wrap">New password (min 6 characters) <input id="pw-new" type="password" autocomplete="off" spellcheck="false" maxlength="256"></label>
+      <label id="pw-old-wrap"><span id="pw-old-label" data-i18n="html.pw.old">Password</span> <input id="pw-old" type="password" autocomplete="off" spellcheck="false" maxlength="256"></label>
+      <label id="pw-new-wrap"><span data-i18n="html.pw.new">New password (min 6 characters)</span> <input id="pw-new" type="password" autocomplete="off" spellcheck="false" maxlength="256"></label>
       <p id="pw-err" class="err" role="alert"></p>
       <div class="actions">
-        <button type="button" id="pw-cancel">Cancel</button>
-        <button type="submit" class="primary" id="pw-ok">OK</button>
+        <button type="button" id="pw-cancel" data-i18n="html.pw.cancel">Cancel</button>
+        <button type="submit" class="primary" id="pw-ok" data-i18n="html.pw.ok">OK</button>
       </div>
     </form>
   </dialog>

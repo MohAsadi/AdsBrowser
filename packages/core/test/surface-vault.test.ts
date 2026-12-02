@@ -226,7 +226,8 @@ describe('UI vault / sessions / security dialogs', () => {
     // secrets are cleared after use, and every dialog's close wipes password inputs
     for (const w of ["$('ss-pw').value = ''", "$('ss-ipw').value = ''", "$('sc-pw').value = ''"]) expect(js, w).toContain(w);
     expect(js).toContain("input[type=password]");
-    expect(js).toContain("confirm('Upgrade the store key derivation to Argon2id?");
+    // the confirm text goes through t() since the localization work: key + English default
+    expect(js).toContain("confirm(t('dlg.security.confirm', 'Upgrade the store key derivation to Argon2id?");
   });
   it('the proxy forwards the new routes with the real key injected', async () => {
     seen = [];

@@ -1,0 +1,56 @@
+{
+  "code": 0,
+  "msg": "success",
+  "data": {
+    "list": [
+      {
+        "profile_id": "k1abc01",
+        "profile_no": "12",
+        "name": "API Shop DE",
+        "group_id": "7",
+        "group_name": "Clients",
+        "remark": "from the Local API list",
+        "platform": "example.com",
+        "username": "apiuser",
+        "password": "APISECRET",
+        "fakey": "KRSXG5CTMVRXEZLU",
+        "tabs": ["https://example.com/a", "https://example.com/b"],
+        "cookie": "[{\"domain\":\".example.com\",\"name\":\"apisid\",\"value\":\"APICOOKIE\",\"path\":\"/\",\"secure\":true,\"httpOnly\":false,\"sameSite\":\"lax\",\"expirationDate\":1893456000}]",
+        "user_proxy_config": {
+          "proxy_soft": "other",
+          "proxy_type": "http",
+          "proxy_host": "198.51.100.7",
+          "proxy_port": "3128",
+          "proxy_user": "apiproxyuser",
+          "proxy_password": "APIPROXYPASS"
+        },
+        "fingerprint_config": {
+          "automatic_timezone": "0",
+          "timezone": "Europe/Berlin",
+          "language": ["de-DE", "de"],
+          "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+          "screen_resolution": "1920_1080",
+          "webrtc": "disabled",
+          "canvas": "1",
+          "webgl_config": { "unmasked_vendor": "Google Inc. (NVIDIA)", "unmasked_renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)" },
+          "hardware_concurrency": "8",
+          "device_memory": "8"
+        }
+      },
+      {
+        "profile_id": "k1abc02",
+        "name": "API No Proxy",
+        "group_id": "0",
+        "remark": "",
+        "user_proxy_config": { "proxy_soft": "no_proxy" },
+        "fingerprint_config": { "automatic_timezone": "1" }
+      },
+      {
+        "profile_id": "k1abc03",
+        "name": "API Brand Proxy No Host",
+        "group_id": "0",
+        "user_proxy_config": { "proxy_soft": "brightdata", "proxy_type": "http" }
+      }
+    ]
+  }
+}

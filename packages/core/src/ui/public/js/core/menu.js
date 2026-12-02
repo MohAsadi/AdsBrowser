@@ -1,9 +1,10 @@
 // Generic popup menu ('...' button on a card/row). Entries come from the registry (registerKebabItem).
+import { t } from './i18n.js';
 import { el, svgIcon } from './dom.js';
 import { registerInit, kebabItemsFor } from '../registry.js';
 
 export function kebab(p, host) {
-  const b = el('button', { type: 'button', class: 'kebab', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': 'More actions for ' + p.name });
+  const b = el('button', { type: 'button', class: 'kebab', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': t('core.menu.more', 'More actions for {name}', { name: p.name }) });
   b.append(svgIcon('kebab'));
   b.addEventListener('click', (ev) => { ev.stopPropagation(); toggleMenu(b, host, kebabItemsFor(p)); });
   return b;

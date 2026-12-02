@@ -32,14 +32,14 @@
  *   A fatal problem prints exactly one line and exits non-zero:
  *       ABX_ERROR {"code":"wrong_password|bad_config|port_in_use|unknown","message":"..."}
  *   (exit codes: bad_config 2, wrong_password 3, port_in_use 4, unknown 1). A missing engine is NOT fatal (profiles can be managed, not started).
- *   Graceful stop (stop profiles, close servers + store, exit 0): SIGTERM, SIGINT, or the line `shutdown` on stdin.
+ *   Graceful stop (stop profiles, close servers + store, exit 0): SIGTERM, SIGINT, the line `shutdown` on stdin, or stdin closing
+ *   (the shell died: the backend must not outlive it).
  */
 import { randomBytes } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { resolve } from 'node:path';
 import { ProfileStore } from './store/profileStore.js';
-import { FingerprintChromiumAdapter, engineVersionFromPath } from './engine/fingerprintChromium.js';
-import { StockChromiumAdapter } from './engine/stockChromium.js';
+import { EngineManager } from './engine/registry.js';
 import { createGeoLookup } from './proxy/index.js';
 import { EnginePinner } from './launcher/enginePin.js';
 import { Launcher } from './launcher/launcher.js';
@@ -111,22 +111,22 @@ async function main() {
   audit.setKey(store.deriveSubKey("audit")); // keyed (HMAC) audit chain from here on
   // ABX_ENGINE=fingerprint-chromium (needs ABX_ENGINE_PATH) | stock (installed Chrome/Edge, or ABX_ENGINE_PATH).
   // Default: fingerprint-chromium if ABX_ENGINE_PATH is set, otherwise stock.
-  const engineName = process.env.ABX_ENGINE ?? (enginePath ? 'fingerprint-chromium' : 'stock');
   // Diagnostics only: ABX_DISABLE_SPOOFING=<comma list of font,audio,canvas,clientrects,gpu> maps to the engine's --disable-spoofing.
   const spoofAllowed = new Set(['font', 'audio', 'canvas', 'clientrects', 'gpu']);
   const disableSpoofing = (process.env.ABX_DISABLE_SPOOFING ?? '').split(',').map((x) => x.trim()).filter(Boolean);
   const badSpoof = disableSpoofing.filter((x) => !spoofAllowed.has(x));
   if (badSpoof.length) { const m = `ABX_DISABLE_SPOOFING: unknown value(s) ${badSpoof.join(',')}; allowed: ${[...spoofAllowed].join(',')}`; die('bad_config', m, { text: m, exit: 2 }); }
-  // KNOWN ENGINE BUG (verified live 2026-11-30, scripts/engine-canvas-repro.mjs): fingerprint-chromium 150.0.7871.186 freezes the page
-  // forever on canvas fillText + toDataURL/getImageData whenever --fingerprint is set, which would hang any real site that draws canvas
-  // text. Until another release is adopted, canvas spoofing is turned OFF for exactly that build (the real canvas fingerprint is then
-  // exposed). Opt out of this workaround with ABX_ENGINE_KNOWN_ISSUES=0 (pages drawing canvas text will then freeze).
-  if (engineName !== 'stock' && process.env.ABX_ENGINE_KNOWN_ISSUES !== '0' && enginePath && engineVersionFromPath(enginePath) === '150.0.7871.186' && !disableSpoofing.includes('canvas')) {
-    disableSpoofing.push('canvas');
-    console.warn('[abx] KNOWN ENGINE BUG in fingerprint-chromium 150.0.7871.186: canvas spoofing auto-DISABLED (it hangs pages on canvas text readback). Canvas exposes the real hardware. ABX_ENGINE_KNOWN_ISSUES=0 forces it back on.');
-  } else if (disableSpoofing.length) console.warn(`[abx] engine spoofing DISABLED for: ${disableSpoofing.join(',')} (diagnostics only; these surfaces expose the real hardware)`);
-  const adapter = engineName === 'stock' ? new StockChromiumAdapter(enginePath || undefined) : new FingerprintChromiumAdapter(enginePath, { disableSpoofing });
-  if (engineName === 'stock') console.warn('[abx] STOCK engine: isolation, proxy and automation only. NO fingerprint spoofing (stock Chrome ignores it).');
+  // Engine registry (Batch 5): discovers installed engines (engines folders, ABX_ENGINE_PATH, stock Chrome/Edge), applies the known-issue
+  // workarounds PER BUILD (e.g. canvas spoofing OFF for fingerprint-chromium 150.0.7871.186, which hangs pages on canvas text readback;
+  // opt out with ABX_ENGINE_KNOWN_ISSUES=0) and resolves each profile's own engine. The DEFAULT engine is the one chosen in the Engines
+  // dialog (<data dir>/engine-config.json, applied at start) else ABX_ENGINE / ABX_ENGINE_PATH as before.
+  const engines = new EngineManager({ dataDir });
+  const boot = await engines.startup({ disableSpoofing });
+  const adapter = boot.adapter;
+  if (boot.autoDisabled.length) console.warn(`[abx] KNOWN ENGINE BUG in ${boot.entry?.label ?? 'the engine'}: ${boot.autoDisabled.join(',')} spoofing auto-DISABLED (it hangs pages on canvas text readback). Canvas exposes the real hardware. ABX_ENGINE_KNOWN_ISSUES=0 forces it back on.`);
+  else if (disableSpoofing.length) console.warn(`[abx] engine spoofing DISABLED for: ${disableSpoofing.join(',')} (diagnostics only; these surfaces expose the real hardware)`);
+  if (boot.source === 'config') console.warn(`[abx] default engine: ${boot.entry?.id} (chosen in the Engines dialog; remove it there to go back to ABX_ENGINE/ABX_ENGINE_PATH)`);
+  if (boot.stock) console.warn('[abx] STOCK engine: isolation, proxy and automation only. NO fingerprint spoofing (stock Chrome ignores it).');
   // Geo-sync is ON by default for proxied profiles: the exit IP is looked up THROUGH the proxy (ipwho.is + ipapi.co over HTTPS,
   // cross-checked) before launch to match timezone/language/geolocation/WebRTC. PRIVACY TRADE-OFF: this sends the proxy's exit IP
   // to those third-party services. Opt out with ABX_GEO_MATCH=0. Fail closed: no lookup result -> the profile does not launch.
@@ -154,7 +154,7 @@ async function main() {
   // Sealed files of profiles that no longer exist (e.g. purged by an older version) are removed.
   for (const id of await vault.orphans([...store.list(), ...store.list({ trash: true })].map((p) => p.id))) await vault.forget(id).catch(() => undefined);
   const launcher = new Launcher({
-    store, adapter, audit, extensions, vault, enginePinner: pinner,
+    store, adapter, audit, extensions, vault, enginePinner: pinner, engines,
     ipLookup: geoLookup,
     // Kill-switch probe: through the forwarder to the lookup host when geo-sync is on (already consented), else upstream liveness only.
     killSwitch: { intervalMs: Number(process.env.ABX_KILLSWITCH_INTERVAL_MS) || 15000, threshold: Number(process.env.ABX_KILLSWITCH_THRESHOLD) || 2, ...(geoOn ? { target: { host: 'ipwho.is', port: 443 } } : {}) },
@@ -193,7 +193,12 @@ async function main() {
   const shutdown = async () => {
     if (stopping) return;
     stopping = true;
-    try { await launcher.stopAll(); await uiServer.close(); await api.close(); store.close(); } catch { /* exit anyway */ }
+    try {
+      await launcher.stopAll(); if (desktopMode) console.error('[abx] shutdown: profiles stopped');
+      await uiServer.close(); if (desktopMode) console.error('[abx] shutdown: ui closed');
+      await api.close(); if (desktopMode) console.error('[abx] shutdown: api closed');
+      store.close(); if (desktopMode) console.error('[abx] shutdown: store closed');
+    } catch (e) { if (desktopMode) console.error('[abx] shutdown error: ' + (e instanceof Error ? e.message : String(e))); }
     process.exit(0);
   };
   process.on('SIGINT', shutdown);
@@ -201,7 +206,12 @@ async function main() {
 
   if (desktopMode) {
     // The shell cannot reliably send SIGTERM on Windows: a `shutdown` line on stdin does the same graceful stop.
-    createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', (l) => { if (l.trim() === 'shutdown') void shutdown(); });
+    const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+    rl.on('line', (l) => { if (l.trim() === 'shutdown') void shutdown(); });
+    // Lifecycle: the shell owns this process through the stdin pipe. When the pipe closes (the shell crashed or was killed) nobody can
+    // stop the backend any more, so it shuts down gracefully by itself instead of running (and holding profiles/ports) forever.
+    rl.on('close', () => { void shutdown(); });
+    process.stdin.on('error', () => { void shutdown(); });
     // The only stdout line: no key, no token.
     console.log('ABX_READY ' + JSON.stringify({ api: `http://127.0.0.1:${boundApi}`, ui: `http://127.0.0.1:${boundUi}/` }));
     return;

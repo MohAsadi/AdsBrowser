@@ -1,0 +1,32 @@
+/* Batch 7: import wizard + "Check this profile" (loaded by core/css.js loadCss('import')). Colours come from the tokens in style.css. */
+.imphow { margin-top: 6px; }
+.impchips { margin: 6px 0; }
+.chip.bad { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
+.warnc { color: var(--warn); }
+.imptable { width: 100%; border-collapse: collapse; }
+.imptable th, .imptable td { padding: 5px 8px; text-align: start; vertical-align: top; border-bottom: 1px solid var(--line); }
+.imptable .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; }
+.rowdup td { background: var(--warn-soft); }
+.impmore td { padding-top: 0; font-size: 12px; color: var(--muted); }
+.impmore details > div { margin-top: 2px; overflow-wrap: anywhere; }
+.impmap { margin: 10px 0; }
+.impmap summary, .impmore summary { cursor: pointer; }
+.impprev .tablewrap { max-height: 340px; overflow: auto; margin: 8px 0; }
+
+.impprofile { margin: 0 0 4px; }
+.chklist { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.impgroup { margin: 10px 0 2px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.chk { border: 1px solid var(--line); border-inline-start-width: 4px; border-radius: 8px; padding: 6px 10px; background: var(--panel); }
+.chk.imp-pass { border-inline-start-color: var(--ok); }
+.chk.imp-warn { border-inline-start-color: var(--focus); }
+.chk.imp-fail { border-inline-start-color: var(--danger); }
+.chk.imp-info { border-inline-start-color: var(--muted); }
+.chkdetail { overflow-wrap: anywhere; margin-top: 2px; }
+.chk .mono { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+.chip.imps-pass, .chip.impv-pass { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
+.chip.imps-warn, .chip.impv-warn { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+.chip.imps-fail, .chip.impv-fail { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
+.chip.imps-info { background: var(--panel2); color: var(--muted); }
+.impcheckers { justify-content: flex-start; }
+
+#dlg-checkprofile [hidden], #dlg-importwizard [hidden] { display: none !important; }

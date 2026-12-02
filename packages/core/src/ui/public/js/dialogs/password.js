@@ -6,14 +6,15 @@ import { api } from '../core/api.js';
 import { msg } from '../core/toast.js';
 import { load } from '../core/data.js';
 import { launch } from '../core/profile-actions.js';
+import { t } from '../core/i18n.js';
 import { registerDialog } from '../registry.js';
 
 // ---------- profile password ----------
 function openPw(mode, p) {
   state.pw = { mode, p };
   $('pw-name').textContent = p.name;
-  $('pw-title').textContent = mode === 'start' ? 'Password required' : mode === 'set' ? 'Set profile password' : 'Profile password';
-  $('pw-old-label').textContent = mode === 'start' ? 'Profile password' : 'Current password';
+  $('pw-title').textContent = mode === 'start' ? t('dlg.password.title-start', 'Password required') : mode === 'set' ? t('dlg.password.title-set', 'Set profile password') : t('html.pw.title', 'Profile password');
+  $('pw-old-label').textContent = mode === 'start' ? t('html.pw.title', 'Profile password') : t('dlg.password.current', 'Current password');
   $('pw-old-wrap').hidden = mode === 'set';
   $('pw-new-wrap').hidden = mode === 'start';
   $('pw-old').value = ''; $('pw-new').value = ''; $('pw-err').textContent = '';
@@ -33,12 +34,12 @@ async function submitPw(ev) {
       return;
     }
     if (mode === 'change' && !newPw) {
-      if (!confirm('Remove the password from this profile?')) return;
+      if (!confirm(t('dlg.password.confirm-remove', 'Remove the password from this profile?'))) return;
       await api('POST', `/profiles/${enc(p.id)}/password`, { remove: true, oldPassword: oldPw });
-      closePw(); await load(); msg('Password removed'); return;
+      closePw(); await load(); msg(t('dlg.password.removed', 'Password removed')); return;
     }
     await api('POST', `/profiles/${enc(p.id)}/password`, { newPassword: newPw, ...(mode === 'change' ? { oldPassword: oldPw } : {}) });
-    closePw(); await load(); msg('Password set');
+    closePw(); await load(); msg(t('dlg.password.set', 'Password set'));
   } catch (e) { $('pw-err').textContent = e.message; }
 }
 

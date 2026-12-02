@@ -1,0 +1,4 @@
+name,notes,tags,folder,proxy type,proxy,auth login,auth password,email login,email password,user agent,cookies,auth token,start pages
+Dolphin One,imported from dolphin,fb;warm,Team A,socks5,203.0.113.40:1080:dp:dpass,fbuser,FBSECRET,mail@example.com,MAILSECRET,"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36","[{""domain"":"".example.com"",""name"":""dsid"",""value"":""DOLPHINCOOKIE"",""path"":""/"",""expirationDate"":1893456000}]",TOKENSECRET,https://example.com
+Dolphin Two,,,,http,user2:pass2@203.0.113.41:8080,,,,,,,,
+Dolphin Three,,,,,198.51.100.5:3128@u3:p3,,,,,,,,

@@ -13,6 +13,7 @@
     "desktop:build": "node scripts/desktop-package.mjs",
     "desktop:package": "node scripts/desktop-package.mjs",
     "desktop:shortcut": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/desktop-shortcut.ps1",
-    "desktop:test": "node scripts/desktop-test.mjs"
+    "desktop:test": "node scripts/desktop-test.mjs",
+    "i18n:check": "node scripts/i18n-check.mjs"
   }
 }

@@ -70,7 +70,7 @@ describe('UI module graph', () => {
   });
 
   it('modules contain no HTML sinks, inline handlers or style attributes', () => {
-    for (const f of files) {
+    for (const f of files.filter((x) => !x.startsWith('js/locales/'))) { // catalogs are data (see i18n-catalogs.test.ts)
       const src = readUi(f);
       expect(src, f).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|new Function|createContextualFragment|srcdoc/);
       expect(src, f).not.toMatch(/setAttribute\(\s*['"]style['"]|\.cssText|\.on[a-z]+\s*=\s*function|\bon(click|change|input|submit)\s*=\s*['"]/);

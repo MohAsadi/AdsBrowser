@@ -42,6 +42,7 @@ import { RunManager, type RunHooks, type RunSpec } from './runs.js';
 import type { TabHandle, TabHost, WorkflowResult } from '../automation/workflow.js';
 import type { RobotReport } from '../automation/robot.js';
 import { validateStartPages } from '../features/validate.js';
+import { accountStoreFor, workflowSecretsFor } from './accounts/store.js';
 
 /** What the feature routes need from a CDP connection (CdpClient satisfies this). */
 export interface CdpLike extends CdpTransport {
@@ -240,6 +241,7 @@ export function createFeatures(deps: FeatureDeps) {
         return await runWorkflow(page, input.workflow, {
           signal, vars: input.vars, stepTimeoutMs: input.stepTimeoutMs, maxSteps: 2000, sleep: abortSleep(signal), tabs,
           writeFile: confinedWriter(shotRoot, hooks?.onShot), ...(hooks?.onLog ? { onLog: hooks.onLog } : {}),
+          secrets: workflowSecretsFor(accountStoreFor(opts), id), // platform accounts (fillAccount / typeTotp), resolved for THIS profile only
         });
       } finally { await page.close().catch(() => undefined); }
     }, signal));

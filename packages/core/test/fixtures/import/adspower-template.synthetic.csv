@@ -1,0 +1,9 @@
+name,remark,tab,platform,username,password,fakey,cookie,proxytype,ipchecker,proxy,proxyurl,ip,countrycode,regioncode,citycode,proxyid,ua,resolution
+Profile name (required; max 100 characters),Free text note (optional),Up to 10 start URLs separated by commas,Platform domain such as facebook.com,Account login,Account password,2FA secret,Cookies as JSON / Netscape / Name=Value,noproxy / http / https / socks5 / ssh or a provider brand (required),IP2Location or ip-api,Host:Port:User:Pass,IP refresh link,Rotating IP,Country code,Region code,City code,Saved proxy id or random,Full user agent,WIDTHxHEIGHT or default
+Shop US 1,main store account,"https://example.com,https://example.org",example.com,shopuser,SECRETPASS,JBSWY3DPEHPK3PXP,"[{""domain"":"".example.com"",""name"":""sid"",""value"":""COOKIEVALUE1"",""path"":""/"",""secure"":true,""httpOnly"":true,""expirationDate"":1893456000,""sameSite"":""no_restriction""}]",http,ip2location,203.0.113.10:8080:puser:ppass,,,,,,,"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",1920x1080
+Shop IPv6,,,example.net,,,,,socks5,ip-api,[2001:db8::1]:1080:v6user:v6pass,,,,,,,,
+Direct row,uses no proxy,,example.com,,,,sessionid=SESSIONVALUE; theme=dark,noproxy,,,,,,,,,,default
+Provider brand row,,,,,,,,911s5,,203.0.113.20:9000:u:p,,,,,,,,
+Library proxy row,,,,,,,,http,,,,,,,,random,,
+Bad proxy row,,,,,,,,http,,notaproxy,,,,,,,,
+Shop US 1,duplicate name inside the file,,,,,,,noproxy,,,,,,,,,,

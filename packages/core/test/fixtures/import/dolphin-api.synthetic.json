@@ -1,0 +1,26 @@
+{
+  "data": [
+    {
+      "name": "Dolphin API 1",
+      "platform": "macos",
+      "browserType": "anty",
+      "mainWebsite": "https://example.com",
+      "useragent": { "mode": "manual", "value": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" },
+      "webrtc": { "mode": "altered", "ipAddress": null },
+      "canvas": { "mode": "real" },
+      "webgl": { "mode": "real" },
+      "webglInfo": { "mode": "manual", "vendor": "Google Inc. (Apple)", "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)", "webgl2Maximum": "{}" },
+      "timezone": { "mode": "manual", "value": "America/New_York" },
+      "locale": { "mode": "manual", "value": "en_US" },
+      "cpu": { "mode": "manual", "value": 8 },
+      "memory": { "mode": "manual", "value": 8 },
+      "screen": { "mode": "manual", "resolution": "1440x900" },
+      "doNotTrack": false,
+      "osVersion": "13",
+      "tags": ["api", "mac"],
+      "notes": { "content": "note from api" },
+      "proxy": { "name": "p1", "host": "203.0.113.50", "port": 9050, "login": "dolphinproxy", "password": "DOLPHINPROXYPASS", "type": "socks5" }
+    },
+    { "name": "Dolphin API 2", "platform": "windows", "timezone": { "mode": "auto", "value": null }, "locale": { "mode": "auto", "value": null }, "proxyId": 12 }
+  ]
+}

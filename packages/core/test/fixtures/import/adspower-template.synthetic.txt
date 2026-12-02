@@ -1,0 +1,15 @@
+Fill in one block per profile. Delete this paragraph before importing. Keys are the AdsPower template field names.
+name=Txt Profile A
+remark=first txt profile
+tab=https://example.com
+platform=example.com
+username=txtuser
+password=TXTSECRET
+cookie=[{"domain":".example.com","name":"a","value":"TXTCOOKIE","path":"/","expirationDate":1893456000}]
+proxytype=socks5
+proxy=203.0.113.30:1080:tu:tp
+ua=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36
+resolution=2560x1440
+************
+name=Txt Profile B
+proxytype=noproxy

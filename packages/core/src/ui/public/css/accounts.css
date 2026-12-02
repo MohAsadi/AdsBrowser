@@ -1,0 +1,38 @@
+/* Platform accounts (js/features/accounts/*). Same-origin stylesheet: no inline styles anywhere. */
+dialog#dlg-accounts { width: min(860px, 97vw); }
+dialog#dlg-account-form { width: min(560px, 96vw); }
+dialog#dlg-account-import { width: min(720px, 96vw); }
+.acct-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }
+.acct-list { display: grid; gap: 10px; }
+.acct-empty { padding: 18px 0; text-align: center; }
+.acct-card { display: flex; flex-direction: column; gap: 8px; background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.acct-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; }
+.acct-platform { font-size: 15px; }
+.acct-user { font-family: ui-monospace, Consolas, monospace; font-size: 13px; word-break: break-all; }
+.acct-mask { color: var(--muted); letter-spacing: .08em; }
+.acct-sub { word-break: break-all; }
+.acct-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.acct-actions button { padding: 5px 10px; font-size: 13px; }
+.acct-secret { border: 1px dashed var(--warn); background: var(--warn-soft); border-radius: 8px; padding: 8px 10px; display: grid; gap: 4px; word-break: break-all; }
+.acct-secret code { font-family: ui-monospace, Consolas, monospace; }
+.acct-notes { white-space: pre-wrap; }
+.acct-totp { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.acct-totp.err .acct-code { color: var(--danger); }
+.acct-ring { width: 34px; height: 34px; flex: none; }
+.acct-ring-bg { stroke: var(--line); }
+.acct-ring-fg { stroke: var(--accent); transition: stroke-dashoffset .25s linear; }
+.acct-ring.low .acct-ring-fg { stroke: var(--danger); }
+.acct-code { font: 600 22px/1 ui-monospace, Consolas, monospace; letter-spacing: .12em; min-width: 7ch; }
+.acct-secs { min-width: 3ch; }
+.acct-status { min-height: 1.4em; margin-top: 8px; }
+.acct-settings { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); display: grid; gap: 6px; }
+.acct-settings h3 { margin: 0; font-size: 14px; }
+.acct-form { gap: 8px; }
+.acct-form details { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; display: grid; gap: 6px; }
+.acct-form summary { cursor: pointer; color: var(--muted); }
+.acct-secretrow { display: flex; gap: 6px; }
+.acct-secretrow input { flex: 1; min-width: 0; }
+.acct-errors, .acct-steps { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
+.acct-import-out, .acct-login-out { margin-top: 8px; }
+dialog#dlg-account-import textarea { width: 100%; box-sizing: border-box; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+@media (prefers-reduced-motion: reduce) { .acct-ring-fg { transition: none; } }

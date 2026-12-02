@@ -1,21 +1,30 @@
 // Profile list view model (filters, sort, group-by, columns, density) shared by the list renderer and the profile-management features.
 // Pure data + helpers; the UI around it lives in views/profiles.js and features/profiles/*.
+import { t, fmtRelative, fmtDate } from './i18n.js';
 import { state } from './state.js';
 import { presetOf } from './data.js';
 import { prefGet, prefSet } from './store.js';
 
+// SORTS / GROUPS / COLUMNS labels are getters so they follow the active language (t() runs at read time, never at import).
 export const SORTS = {
-  name: 'Name', createdAt: 'Newest', running: 'Running first', group: 'Folder', lastUsedAt: 'Last used', launchCount: 'Most launched',
-  status: 'Status', os: 'OS / hardware', proxy: 'Proxy', tags: 'Tags',
+  get name() { return t('core.view.sort.name', 'Name'); }, get createdAt() { return t('core.view.sort.createdAt', 'Newest'); },
+  get running() { return t('core.view.sort.running', 'Running first'); }, get group() { return t('core.view.sort.group', 'Folder'); },
+  get lastUsedAt() { return t('core.view.sort.lastUsedAt', 'Last used'); }, get launchCount() { return t('core.view.sort.launchCount', 'Most launched'); },
+  get status() { return t('core.view.sort.status', 'Status'); }, get os() { return t('core.view.sort.os', 'OS / hardware'); },
+  get proxy() { return t('core.view.sort.proxy', 'Proxy'); }, get tags() { return t('core.view.sort.tags', 'Tags'); },
 };
 export const COLUMNS = [
-  { id: 'name', label: 'Name', always: true, sort: 'name' }, { id: 'folder', label: 'Folder', sort: 'group' }, { id: 'tags', label: 'Tags', sort: 'tags' },
-  { id: 'os', label: 'Hardware', sort: 'os' }, { id: 'proxy', label: 'Proxy', sort: 'proxy' }, { id: 'status', label: 'Status', sort: 'status' },
-  { id: 'lastUsed', label: 'Last used', sort: 'lastUsedAt' }, { id: 'launches', label: 'Launches', sort: 'launchCount' },
-  { id: 'created', label: 'Created', sort: 'createdAt' }, { id: 'state', label: 'State', sort: 'running' },
+  { id: 'name', get label() { return t('core.view.col.name', 'Name'); }, always: true, sort: 'name' }, { id: 'folder', get label() { return t('core.view.col.folder', 'Folder'); }, sort: 'group' },
+  { id: 'tags', get label() { return t('core.view.col.tags', 'Tags'); }, sort: 'tags' }, { id: 'os', get label() { return t('core.view.col.os', 'Hardware'); }, sort: 'os' },
+  { id: 'proxy', get label() { return t('core.view.col.proxy', 'Proxy'); }, sort: 'proxy' }, { id: 'status', get label() { return t('core.view.col.status', 'Status'); }, sort: 'status' },
+  { id: 'lastUsed', get label() { return t('core.view.col.lastUsed', 'Last used'); }, sort: 'lastUsedAt' }, { id: 'launches', get label() { return t('core.view.col.launches', 'Launches'); }, sort: 'launchCount' },
+  { id: 'created', get label() { return t('core.view.col.created', 'Created'); }, sort: 'createdAt' }, { id: 'state', get label() { return t('core.view.col.state', 'State'); }, sort: 'running' },
 ];
 const DEFAULT_COLUMNS = ['name', 'folder', 'tags', 'os', 'proxy', 'status', 'lastUsed', 'state'];
-export const GROUPS = { none: 'No grouping', folder: 'Folder', status: 'Status', os: 'OS' };
+export const GROUPS = {
+  get none() { return t('core.view.group.none', 'No grouping'); }, get folder() { return t('core.view.group.folder', 'Folder'); },
+  get status() { return t('core.view.group.status', 'Status'); }, get os() { return t('core.view.group.os', 'OS'); },
+};
 
 export const pv = {
   folder: 'all', // all | fav | recent | unfiled | f:<path>
@@ -88,19 +97,17 @@ export function sortProfiles(rows) {
 export function groupProfiles(rows) {
   if (pv.groupBy === 'none' || state.trash) return null;
   const os = { windows: 'Windows', macos: 'macOS', linux: 'Linux' };
-  const label = { folder: (p) => p.group || 'Unfiled', status: (p) => p.status || 'No status', os: (p) => os[osOf(p)] || 'Unknown OS' }[pv.groupBy];
+  const label = { folder: (p) => p.group || t('core.view.unfiled', 'Unfiled'), status: (p) => p.status || t('core.view.noStatus', 'No status'), os: (p) => os[osOf(p)] || t('core.view.unknownOs', 'Unknown OS') }[pv.groupBy];
   const m = new Map();
   for (const p of rows) { const k = label(p); (m.get(k) || m.set(k, []).get(k)).push(p); }
   return [...m].map(([key, rs]) => ({ key, label: key, rows: rs }));
 }
 export function ago(ts) {
-  if (!ts) return 'never';
+  if (!ts) return t('core.view.never', 'never');
   const s = Math.max(0, (Date.now() - ts) / 1000);
-  if (s < 60) return 'just now';
-  if (s < 3600) return Math.floor(s / 60) + ' min ago';
-  if (s < 86400) return Math.floor(s / 3600) + ' h ago';
-  if (s < 86400 * 60) return Math.floor(s / 86400) + ' d ago';
-  return new Date(ts).toLocaleDateString();
+  if (s < 60) return t('core.view.justNow', 'just now');
+  if (s < 86400 * 60) return fmtRelative(ts);
+  return fmtDate(ts);
 }
 /** Serializable snapshot for "saved views" (server side, /v1/views). */
 export function snapshotView(q) {

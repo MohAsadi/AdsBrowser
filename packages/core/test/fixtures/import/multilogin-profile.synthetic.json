@@ -1,0 +1,31 @@
+{
+  "data": {
+    "profiles": [
+      {
+        "name": "MLX Profile 1",
+        "folder_id": "00000000-0000-4000-8000-000000000001",
+        "browser_type": "mimic",
+        "core_version": 157,
+        "os_type": "windows",
+        "notes": "ml note",
+        "tags": ["ml", "eu"],
+        "parameters": {
+          "storage": { "is_local": true, "save_service_worker": true },
+          "flags": {
+            "navigator_masking": "custom", "localization_masking": "custom", "timezone_masking": "custom", "graphics_masking": "mask", "screen_masking": "natural",
+            "proxy_masking": "custom"
+          },
+          "fingerprint": {
+            "navigator": { "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", "hardware_concurrency": 8, "platform": "Win32" },
+            "localization": { "languages": "fr-FR,fr", "accept_languages": "fr-FR,fr;q=0.9", "locale": "fr-FR" },
+            "timezone": { "zone": "Europe/Paris" },
+            "graphic": { "vendor": "Google Inc. (NVIDIA)", "renderer": "ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 Direct3D11 vs_5_0 ps_5_0, D3D11)" },
+            "screen": { "width": 1920, "height": 1080, "pixel_ratio": 1 }
+          },
+          "proxy": { "host": "203.0.113.60", "type": "http", "port": 8888, "username": "mlproxy", "password": "MLPROXYPASS" },
+          "custom_start_urls": ["https://example.com/ml"]
+        }
+      }
+    ]
+  }
+}

@@ -22,14 +22,14 @@ dialog#dlg-fp { width: min(980px, 97vw); }
 .fp-src.custom { background: var(--accent-soft); color: var(--accent); }
 .fp-src.not-applied { background: var(--danger-soft); color: var(--danger); }
 .fp-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.fp-table th, .fp-table td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.fp-table th, .fp-table td { text-align: start; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 .fp-table td.fp-val { font-family: ui-monospace, Consolas, monospace; font-size: 12px; word-break: break-word; }
 .fp-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 6px; align-items: center; }
 .fp-actions .fp-spacer { flex: 1; }
 .fp-report { margin: 8px 0 0; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel2); font-size: 13px; }
 .fp-report.bad { border-color: var(--danger); background: var(--danger-soft); }
 .fp-report.good { border-color: var(--ok); background: var(--ok-soft); }
-.fp-report ul { margin: 4px 0 0; padding-left: 18px; }
+.fp-report ul { margin: 4px 0 0; padding-inline-start: 18px; }
 .fp-pre { margin: 0; padding: 8px; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; overflow: auto; max-height: 240px; font: 12px/1.4 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
 .fp-more { display: grid; gap: 8px; margin-top: 6px; padding-top: 8px; border-top: 1px dashed var(--line); }
 .fp-more .fp-ctl { gap: 6px; }

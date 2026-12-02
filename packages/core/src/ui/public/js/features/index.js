@@ -9,3 +9,7 @@
 import './profiles/index.js'; // Batch 3: profile management UX (folders, filters, bulk bar, proxy library, import/export, drawer)
 import './fingerprint/editor.js';
 import './automation/automation.js'; // Batch 2: Automation (workflows + visual editor, cookie robot, synchronizer, schedules, run history)
+import './desktop/index.js'; // Batch 6a: desktop shell (API access panel, tray/startup settings); inert outside the Electron app
+import './accounts/index.js'; // Batch 4: platform accounts (TOTP, login helper, import), launch-at-start flag
+import './import/index.js'; // Batch 7: importers from other products + Check this profile
+import './engines/index.js'; // Batch 5: engine management (registry, per-profile engine, install/update with confirmation) + mobile emulation presets

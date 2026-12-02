@@ -1,4 +1,5 @@
 // Templates view.
+import { t, tn } from '../core/i18n.js';
 import { $, el, btn, showTable } from '../core/dom.js';
 import { parseTags, enc, lines } from '../core/util.js';
 import { api } from '../core/api.js';
@@ -9,22 +10,22 @@ import { registerView, registerSidebarItem } from '../registry.js';
 async function loadTemplates() {
   try {
     const { templates } = await api('GET', '/templates');
-    showTable('t-table', ['Name', 'Name pattern', 'Group', 'Tags', 'Start URLs', 'Actions'], templates.map((t) => [
-      t.name, t.namePattern || '', t.group || '', (t.tags || []).join(', '), (t.startUrls || []).join(' '),
+    showTable('t-table', [t('view.templates.name', 'Name'), t('view.templates.pattern', 'Name pattern'), t('view.templates.group', 'Group'), t('view.templates.tags', 'Tags'), t('view.templates.urls', 'Start URLs'), t('view.templates.actions', 'Actions')], templates.map((tpl) => [
+      tpl.name, tpl.namePattern || '', tpl.group || '', (tpl.tags || []).join(', '), (tpl.startUrls || []).join(' '),
       el('div', { class: 'rowactions' },
-        btn('Create profiles...', async () => {
-          const n = Number(prompt('How many profiles to create from "' + t.name + '"?', '1'));
+        btn(t('view.templates.create', 'Create profiles...'), async () => {
+          const n = Number(prompt(t('view.templates.howMany', 'How many profiles to create from "{name}"?', { name: tpl.name }), '1'));
           if (!Number.isInteger(n) || n < 1) return;
           try {
-            const r = await api('POST', '/profiles/from-template', { templateId: t.id, count: n });
-            msg(`Created ${r.created.length} profile(s)`);
+            const r = await api('POST', '/profiles/from-template', { templateId: tpl.id, count: n });
+            msg(tn('view.templates.created', r.created.length, { one: 'Created {n} profile', other: 'Created {n} profiles' }));
           } catch (e) { msg(e.message, true); }
         }),
-        btn('Delete', async () => {
-          if (!confirm(`Delete template "${t.name}"?`)) return;
-          try { await api('DELETE', `/templates/${enc(t.id)}`); await loadTemplates(); } catch (e) { msg(e.message, true); }
+        btn(t('view.templates.delete', 'Delete'), async () => {
+          if (!confirm(t('view.templates.confirmDelete', 'Delete template "{name}"?', { name: tpl.name }))) return;
+          try { await api('DELETE', `/templates/${enc(tpl.id)}`); await loadTemplates(); } catch (e) { msg(e.message, true); }
         }, 'danger')),
-    ]), 'No templates yet.');
+    ]), t('view.templates.empty', 'No templates yet.'));
   } catch (e) { msg(e.message, true); }
 }
 async function saveTemplate(ev) {
@@ -40,7 +41,7 @@ async function saveTemplate(ev) {
     await api('POST', '/templates', body);
     $('tpl-form').reset();
     await loadTemplates();
-    msg('Template saved');
+    msg(t('view.templates.saved', 'Template saved'));
   } catch (e) { $('t-err').textContent = e.message; }
 }
 
@@ -49,4 +50,4 @@ function init() {
 }
 
 registerView({ id: 'templates', elId: 'view-templates', show: loadTemplates, init });
-registerSidebarItem({ id: 'templates', domId: 'tab-templates', label: 'Templates', icon: 'copy', order: 60, section: 'views', view: 'templates' });
+registerSidebarItem({ id: 'templates', domId: 'tab-templates', label: () => t('nav.templates', 'Templates'), icon: 'copy', order: 60, section: 'views', view: 'templates' });

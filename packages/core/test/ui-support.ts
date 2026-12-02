@@ -18,5 +18,6 @@ export function uiJsFiles(dir = jsDir): string[] {
 }
 export const readUi = (rel: string) => readFileSync(join(publicDir, rel), 'utf8');
 /** All modules concatenated (for "no such pattern anywhere in the UI code" assertions). */
-export const uiJs = () => uiJsFiles().map((f) => `// ==== ${f}\n${readUi(f)}`).join('\n');
+// (js/locales/* are pure data catalogs of translated prose: their shape is checked by test/i18n-catalogs.test.ts, so they are not code to audit here)
+export const uiJs = () => uiJsFiles().filter((f) => !f.startsWith('js/locales/')).map((f) => `// ==== ${f}\n${readUi(f)}`).join('\n');
 export const uiHtml = () => readUi('index.html');

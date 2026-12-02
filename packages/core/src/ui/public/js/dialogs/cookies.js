@@ -3,6 +3,7 @@ import { $, say, guard } from '../core/dom.js';
 import { enc } from '../core/util.js';
 import { state } from '../core/state.js';
 import { api } from '../core/api.js';
+import { t, fmtNumber } from '../core/i18n.js';
 import { registerDialog } from '../registry.js';
 
 // ---------- cookies ----------
@@ -15,19 +16,19 @@ function closeCookies() { $('ck-out').value = ''; $('ck-in').value = ''; state.c
 async function ckExport() {
   const d = await api('GET', `/profiles/${enc(state.ckProfile.id)}/cookies?format=${enc($('ck-format').value)}`);
   $('ck-out').value = d.data;
-  say('ck-msg', `Exported ${d.count} cookie(s).`);
+  say('ck-msg', t('dlg.cookies.exported', 'Exported {count} cookie(s).', { count: fmtNumber(d.count) }));
 }
 async function ckImport() {
   const data = $('ck-in').value;
-  if (!data.trim()) throw new Error('Paste cookies first');
+  if (!data.trim()) throw new Error(t('dlg.cookies.err-empty', 'Paste cookies first'));
   const d = await api('POST', `/profiles/${enc(state.ckProfile.id)}/cookies`, { data });
   $('ck-in').value = '';
-  say('ck-msg', `Imported ${d.imported} cookie(s).`);
+  say('ck-msg', t('dlg.cookies.imported', 'Imported {count} cookie(s).', { count: fmtNumber(d.imported) }));
 }
 async function ckCopy() {
-  const t = $('ck-out');
-  try { await navigator.clipboard.writeText(t.value); } catch { t.select(); document.execCommand('copy'); }
-  say('ck-msg', 'Copied.');
+  const box = $('ck-out');
+  try { await navigator.clipboard.writeText(box.value); } catch { box.select(); document.execCommand('copy'); }
+  say('ck-msg', t('dlg.cookies.copied', 'Copied.'));
 }
 
 function init() {

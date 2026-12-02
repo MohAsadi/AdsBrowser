@@ -30,7 +30,34 @@ export type WorkflowStep = Common & (
   | { type: 'elementScreenshot'; selector: string; path: string; format?: 'png' | 'jpeg' }
   | { type: 'setCookie'; name: string; value: string; url?: string; path?: string; secure?: boolean; httpOnly?: boolean; expiresInSec?: number }
   | { type: 'clearCookies' }
+  | { type: 'fillAccount'; accountId: string; usernameSelector?: string; passwordSelector?: string; instant?: boolean; allowAnyOrigin?: boolean }
+  | { type: 'typeTotp'; accountId: string; selector: string; instant?: boolean; allowAnyOrigin?: boolean }
 );
+
+/**
+ * Credential access for fillAccount / typeTotp. Resolved by account id for the ONE profile the run belongs to; the secrets are typed
+ * straight into the page and never enter vars, outputs, log messages or error messages (every message below is a fixed string).
+ */
+export interface WorkflowSecrets {
+  account(accountId: string): { username: string; password: string; host?: string } | undefined;
+  totp(accountId: string): { code: string; host?: string } | undefined;
+  /** Called once a secret was typed (bookkeeping: lastUsed). */
+  used?(accountId: string): void;
+}
+
+const SLD_LIKE = new Set(['co', 'com', 'org', 'net', 'gov', 'edu', 'ac']);
+/** Naive registrable domain (last two labels, three after a short co./com. style second level). Good enough to refuse look-alike redirects. */
+function baseDomain(host: string): string {
+  const l = host.split('.').filter(Boolean);
+  if (l.length <= 2) return l.join('.');
+  const last = l[l.length - 1]!, sld = l[l.length - 2]!;
+  return (last.length === 2 && SLD_LIKE.has(sld) ? l.slice(-3) : l.slice(-2)).join('.');
+}
+/** True when the page host may receive credentials stored for `expected` (same registrable domain). */
+export function hostsRelated(pageHost: string, expected: string): boolean {
+  const a = pageHost.toLowerCase().replace(/\.$/, ''), b = expected.toLowerCase().replace(/\.$/, '');
+  return !!a && !!b && (a === b || baseDomain(a) === baseDomain(b));
+}
 
 export interface Workflow { name?: string; vars?: Record<string, unknown>; steps: WorkflowStep[] }
 
@@ -69,6 +96,8 @@ export interface WorkflowRunOptions {
   maxScreenshotBytes?: number;
   /** Needed by openTab/switchTab/closeTab. */
   tabs?: TabHost;
+  /** Needed by fillAccount/typeTotp (platform accounts of the run's profile). */
+  secrets?: WorkflowSecrets;
 }
 
 export class WorkflowError extends Error { constructor(msg: string) { super(msg); this.name = 'WorkflowError'; } }
@@ -468,6 +497,39 @@ class Runner {
         const list: Array<{ name: string; domain?: string; path?: string }> = Array.isArray(r?.cookies) ? r.cookies : [];
         for (const c of list) await page.send('Network.deleteCookies', { name: c.name, ...(c.domain ? { domain: c.domain } : { url: href }), ...(c.path ? { path: c.path } : {}) });
         return `${list.length} cookie(s)`;
+      }
+      case 'fillAccount': case 'typeTotp': {
+        // Fixed error strings only: nothing derived from the account (username, password, code) may reach a message.
+        const sec = this.o.secrets;
+        if (!sec) throw new WorkflowError('Platform accounts are not available in this run');
+        const acc = step.type === 'fillAccount' ? sec.account(step.accountId) : undefined;
+        const tp = step.type === 'typeTotp' ? sec.totp(step.accountId) : undefined;
+        if (step.type === 'fillAccount' ? !acc : !tp) throw new WorkflowError(step.type === 'typeTotp' && sec.account(step.accountId) ? 'This account has no authenticator secret' : 'Account not found');
+        const host = (acc ?? tp)!.host;
+        if (host && step.allowAnyOrigin !== true) {
+          const here = await this.eval('location.hostname');
+          if (typeof here !== 'string' || !hostsRelated(here, host)) throw new WorkflowError('The page does not belong to the account login URL (set allowAnyOrigin to override)');
+        }
+        const typeInto = async (selector: string, text: string) => {
+          const ok = await this.eval(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) return false; e.scrollIntoView({block:'center'}); e.focus(); if (e.select) e.select(); return true; })()`);
+          if (!ok) throw new WorkflowError(`Element not found: ${selector}`);
+          // select() makes the first inserted character replace any existing value
+          if (!step.instant) await typeHuman(page, text, { rng: this.o.rng, sleep: this.o.sleep, signal });
+          else await page.send('Input.insertText', { text });
+        };
+        if (step.type === 'typeTotp') {
+          await typeInto(this.t(step.selector), tp!.code);
+          sec.used?.(step.accountId);
+          return 'authenticator code typed';
+        }
+        const what: string[] = [];
+        if (step.usernameSelector) { await typeInto(this.t(step.usernameSelector), acc!.username); what.push('username'); }
+        if (step.passwordSelector) {
+          if (!acc!.password) throw new WorkflowError('This account has no password');
+          await typeInto(this.t(step.passwordSelector), acc!.password); what.push('password');
+        }
+        sec.used?.(step.accountId);
+        return what.length ? `${what.join(' + ')} typed` : 'nothing to fill';
       }
       case 'setVar':
         this.vars[step.name] = typeof step.value === 'string' ? this.t(step.value) : step.value;

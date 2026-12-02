@@ -15,6 +15,7 @@
 //   registerBulkAction({ id, label, order, scope, danger?, run(ids) })  scope: 'normal' | 'trash' | 'both'
 //   registerProfileTab({ id, label, order, build(container, profile) })  tabs of the (future) profile editor
 //   registerSettingsPanel({ id, label, order, build(container), onOpen?(), onSave?() })  a fieldset inside Settings
+//   (every `label` above may be a string or a () => string; read it with labelOf(def) so a language switch relabels it)
 //   registerInit(fn)                                      run once at startup, after the DOM is ready
 //
 // Ids are unique per kind: registering the same id twice throws (so two developers cannot silently clobber each other).
@@ -31,8 +32,8 @@ const initFns = [];
 let initDone = false;
 
 function put(map, kind, def) {
-  if (!def || typeof def.id !== 'string' || !def.id) throw new Error(`register ${kind}: "id" is required`);
-  if (map.has(def.id)) throw new Error(`register ${kind}: duplicate id "${def.id}"`);
+  if (!def || typeof def.id !== 'string' || !def.id) throw new Error(`register ${kind}: "id" is required`); // i18n-ok: developer error
+  if (map.has(def.id)) throw new Error(`register ${kind}: duplicate id "${def.id}"`); // i18n-ok
   const full = { order: 100, ...def };
   map.set(def.id, full);
   return full;
@@ -47,8 +48,10 @@ export function registerKebabItem(def) { return put(kebabItems, 'kebab item', de
 export function registerBulkAction(def) { return put(bulkActions, 'bulk action', { scope: 'normal', ...def }); }
 export function registerProfileTab(def) { return put(profileTabs, 'profile tab', def); }
 export function registerSettingsPanel(def) { return put(settingsPanels, 'settings panel', def); }
-export function registerInit(fn) { if (typeof fn !== 'function') throw new Error('registerInit: function required'); initFns.push(fn); }
+export function registerInit(fn) { if (typeof fn !== 'function') throw new Error('registerInit: function required'); initFns.push(fn); } // i18n-ok
 
+/** A registered label may be a string or a function returning one (use a function + t() so a language switch relabels it). */
+export const labelOf = (def) => (typeof def.label === 'function' ? def.label() : def.label == null ? '' : String(def.label));
 export const sidebarItems = (section) => byOrder(sidebar).filter((i) => !section || i.section === section);
 export const sidebarSections = () => [...new Set(byOrder(sidebar).map((i) => i.section))];
 export const listViews = () => [...views.values()];
@@ -60,7 +63,7 @@ export const settingsPanelList = () => byOrder(settingsPanels);
 
 export function openDialog(id, arg) {
   const d = dialogs.get(id);
-  if (!d) throw new Error(`unknown dialog "${id}"`);
+  if (!d) throw new Error(`unknown dialog "${id}"`); // i18n-ok
   return d.open(arg);
 }
 

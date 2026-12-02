@@ -1,4 +1,5 @@
 // Pure helpers (no DOM, no network).
+import { t, fmtNumber } from './i18n.js';
 
 export function maskHost(h) {
   if (!h) return '';
@@ -26,7 +27,7 @@ export function parseProxy(str) {
     else [host, port] = splitHostPort(rest);
   }
   const p = Number(port);
-  if (!host || !Number.isInteger(p) || p < 1 || p > 65535) throw new Error('Invalid proxy (expected scheme://user:pass@host:port)');
+  if (!host || !Number.isInteger(p) || p < 1 || p > 65535) throw new Error(t('core.util.badProxy', 'Invalid proxy (expected scheme://user:pass@host:port)'));
   const out = { type, host, port: p };
   if (username) out.username = username;
   if (password !== undefined) out.password = password;
@@ -41,9 +42,9 @@ export function proxyToString(p) {
   const cred = p.username ? p.username + (p.password ? ':' + p.password : '') + '@' : '';
   return `${p.type}://${cred}${p.host}:${p.port}`;
 }
-export function describeCheck(c) { return [c.exitIp && 'Exit IP ' + c.exitIp, c.city, c.country, c.latencyMs != null && c.latencyMs + ' ms'].filter(Boolean).join(' · '); }
+export function describeCheck(c) { return [c.exitIp && t('core.util.exitIp', 'Exit IP {ip}', { ip: c.exitIp }), c.city, c.country, c.latencyMs != null && t('core.util.latency', '{ms} ms', { ms: fmtNumber(c.latencyMs) })].filter(Boolean).join(' · '); }
 export function explainProxyError(m) {
-  if (/private|loopback|internal|blocked|not allowed|refus/i.test(m)) return 'Blocked: proxies that point at private, loopback or internal addresses are refused for safety. ' + m;
+  if (/private|loopback|internal|blocked|not allowed|refus/i.test(m)) return t('core.util.proxyBlocked', 'Blocked: proxies that point at private, loopback or internal addresses are refused for safety. {message}', { message: m });
   return m;
 }
 export const enc = encodeURIComponent;

@@ -133,6 +133,31 @@ describe.skipIf(!existsSync(MAIN))('desktop mode (ABX_DESKTOP=1)', () => {
     } finally { await new Promise((ok) => hog.close(ok)); }
   }, 120_000);
 
+  it('exits 0 by itself when stdin closes (the shell crashed): no orphan backend', async () => {
+    const r = start({}, tmp());
+    await r.waitLine(/^ABX_READY /);
+    r.child.stdin!.end(); // the shell's end of the pipe is gone
+    expect(await withTimeout(r.exited, 30_000, 'exit after stdin closed')).toBe(0);
+    noSecrets(r);
+  }, 120_000);
+
+  it('binds the fixed API port it is given (API access mode) and the key from the environment works there', async () => {
+    const probe = createServer(); await new Promise<void>((ok) => probe.listen(0, '127.0.0.1', ok));
+    const port = (probe.address() as { port: number }).port;
+    await new Promise((ok) => probe.close(ok));
+    const r = start({ ABX_API_PORT: String(port) }, tmp());
+    const j = JSON.parse((await r.waitLine(/^ABX_READY /)).slice('ABX_READY '.length));
+    expect(j.api).toBe(`http://127.0.0.1:${port}`);
+    expect((await fetch(`${j.api}/v1/status`, { headers: { authorization: `Bearer ${API_KEY}` } })).status).toBe(200);
+    expect((await fetch(`${j.api}/v1/status`)).status).toBe(401);
+    // loopback-only protections stay on: a foreign Host header and any Origin are refused even with the right key
+    const raw = await fetch(`${j.api}/v1/status`, { headers: { authorization: `Bearer ${API_KEY}`, origin: 'http://evil.example' } });
+    expect(raw.status).toBe(403);
+    r.child.stdin!.write('shutdown\n');
+    expect(await withTimeout(r.exited, 30_000, 'exit')).toBe(0);
+    noSecrets(r);
+  }, 120_000);
+
   it.skipIf(process.platform === 'win32')('SIGTERM shuts down gracefully (exit 0)', async () => {
     const r = start({}, tmp());
     await r.waitLine(/^ABX_READY /);

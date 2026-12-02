@@ -1,13 +1,14 @@
 // CDP endpoint dialog. openDialog("cdp", { p, url }).
 import { $ } from '../core/dom.js';
 import { state } from '../core/state.js';
+import { t } from '../core/i18n.js';
 import { registerDialog } from '../registry.js';
 
 // ---------- CDP ----------
 function showCdp(p, url) {
   state.endpoints[p.id] = url;
   $('cdp-name').textContent = p.name;
-  $('cdp-url').value = url || '(not available)';
+  $('cdp-url').value = url || t('dlg.cdp.unavailable', '(not available)');
   $('dlg-cdp').showModal();
   $('cdp-copy').focus();
 }
@@ -15,8 +16,8 @@ async function copyCdp() {
   const input = $('cdp-url');
   try { await navigator.clipboard.writeText(input.value); }
   catch { input.select(); document.execCommand('copy'); }
-  $('cdp-copy').textContent = 'Copied';
-  setTimeout(() => { $('cdp-copy').textContent = 'Copy'; }, 1500);
+  $('cdp-copy').textContent = t('dlg.cdp.copied', 'Copied');
+  setTimeout(() => { $('cdp-copy').textContent = t('html.cdp.copy', 'Copy'); }, 1500);
 }
 
 function init() {

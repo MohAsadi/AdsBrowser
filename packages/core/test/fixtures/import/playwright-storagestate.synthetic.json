@@ -1,0 +1,7 @@
+{
+  "cookies": [
+    { "name": "ps1", "value": "PSVALUE1", "domain": ".example.com", "path": "/", "expires": 1893456000, "httpOnly": true, "secure": true, "sameSite": "Lax" },
+    { "name": "ps2", "value": "v2", "domain": "example.org", "path": "/", "expires": -1, "httpOnly": false, "secure": false, "sameSite": "None" }
+  ],
+  "origins": [ { "origin": "https://example.com", "localStorage": [ { "name": "k", "value": "v" }, { "name": "k2", "value": "v2" } ] } ]
+}

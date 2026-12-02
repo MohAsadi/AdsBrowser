@@ -57,12 +57,21 @@ export interface ProfileData {
   /** Epoch ms of the last successful start and the number of successful starts (recorded quietly, no audit entry per launch). */
   lastUsedAt?: number;
   launchCount?: number;
+  /**
+   * Batch 5: pins this profile to a registry engine (engine/registry.ts id, e.g. `fc-148.0.7778.215`, `stock-chrome`). Absent = the default engine.
+   * Set only through the /v1/engines routes (the generic profile validator does not accept it), which also re-pin the profile to that engine.
+   */
+  engineId?: string;
+  /** Batch 5 mobile emulation: a device preset (fingerprint/mobilePresets.ts) laid over the fingerprint; applied only in emulated window mode. */
+  mobile?: { device: string; orientation?: 'portrait' | 'landscape' };
+  /** "Launch at app start" (Batch 4): the desktop shell starts every profile with this flag via GET /v1/profiles?autoLaunch=1. Set only through POST /v1/profiles/:id/auto-launch. */
+  autoLaunch?: boolean;
 }
 
 export type WindowMode = 'natural' | 'emulated';
 export interface ProxyCheckSummary { at: number; ok: boolean; country?: string; city?: string; exitIp?: string; latencyMs?: number }
 
-export interface EnginePin { sha256: string; version: string; id: string; pinnedAt: number }
+export interface EnginePin { sha256: string; version: string; id: string; pinnedAt: number; /** registry id the pin was taken for (Batch 5); absent on legacy pins */ engineRef?: string }
 export interface EngineFingerprint { sha256: string; version: string; id: string }
 export type EngineInfoProvider = () => Promise<EngineFingerprint | undefined> | EngineFingerprint | undefined;
 
@@ -403,13 +412,13 @@ export class ProfileStore {
    * Record `info` as the profile's engine pin unless it already has one. Returns true when it pinned. Used for lazy pinning of
    * legacy profiles on their first successful launch. Never throws for a missing/trashed profile (returns false).
    */
-  pinEngineIfUnset(id: string, info: EngineFingerprint, source: 'create' | 'lazy' = 'lazy'): boolean {
+  pinEngineIfUnset(id: string, info: EngineFingerprint, source: 'create' | 'lazy' = 'lazy', engineRef?: string): boolean {
     let did = false;
     try {
       this.rawUpdate(id, (d) => {
         if (d.engine) return d;
         did = true;
-        return { ...d, engine: { sha256: info.sha256, version: info.version, id: info.id, pinnedAt: Date.now() } };
+        return { ...d, engine: { sha256: info.sha256, version: info.version, id: info.id, pinnedAt: Date.now(), ...(engineRef ? { engineRef } : {}) } };
       });
     } catch { return false; }
     if (did) this.audit?.record('engine.pinned', { profileId: id, sha256: info.sha256, version: info.version, engine: info.id, source });
@@ -417,13 +426,14 @@ export class ProfileStore {
   }
 
   /** Deliberate engine upgrade: re-pin the profile to the CURRENT engine (from the configured provider). */
-  async repinEngine(id: string): Promise<Profile> {
+  async repinEngine(id: string, explicit?: { info: EngineFingerprint; engineRef?: string }): Promise<Profile> {
     const cur = this.readStored(id);
     if (!cur) throw new Error('No such profile');
-    if (!this.engineInfo) throw new Error('No engine info provider configured');
-    const info = await this.engineInfo();
+    if (!explicit && !this.engineInfo) throw new Error('No engine info provider configured');
+    const info = explicit ? explicit.info : await this.engineInfo!();
     if (!info) throw new Error('Browser engine is not installed');
-    const next = this.rawUpdate(id, (d) => ({ ...d, engine: { sha256: info.sha256, version: info.version, id: info.id, pinnedAt: Date.now() } }));
+    const ref = explicit?.engineRef;
+    const next = this.rawUpdate(id, (d) => ({ ...d, engine: { sha256: info.sha256, version: info.version, id: info.id, pinnedAt: Date.now(), ...(ref ? { engineRef: ref } : {}) } }));
     this.audit?.record('engine.repinned', {
       profileId: id, expectedSha256: cur.engine?.sha256, sha256: info.sha256, previousVersion: cur.engine?.version, version: info.version, engine: info.id,
     });

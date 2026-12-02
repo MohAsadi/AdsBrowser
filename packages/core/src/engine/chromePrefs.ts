@@ -133,3 +133,44 @@ export function applyChromePrefs(userDataDir: string, patch: PrefPatch, opts: Ap
     throw new ChromePrefsError('io', `Could not write ${file}: ${(e as Error).message}`);
   }
 }
+
+export interface PatchLocalStateOptions {
+  isRunning?: (userDataDir: string) => boolean;
+  /** Dotted path of a dictionary that must already exist (e.g. "profile.info_cache.Default"); otherwise nothing is written. */
+  requireDict?: string;
+}
+export interface PatchLocalStateResult { path: string; changed: boolean; skipped?: 'missing' | 'corrupt' | 'no_entry' }
+
+/**
+ * Merge-only, atomic patch of `<userDataDir>/Local State` (Chrome's browser-wide JSON: profile info cache, os_crypt key, ...).
+ * Same guarantees as applyChromePrefs (dotted keys, nothing else touched, tmp + rename, refuses while the browser runs) with ONE
+ * difference: the file is NEVER created or rebuilt - it holds `os_crypt.encrypted_key` and the profile registry, so a missing, corrupt or
+ * entry-less file is skipped (`skipped` says why) and Chrome keeps its own state. A fresh data dir needs no Local State write: Chrome
+ * seeds its profile registry from Default/Preferences on first start (verified live, see engine/identityPrefs.ts).
+ */
+export function patchLocalState(userDataDir: string, patch: PrefPatch, opts: PatchLocalStateOptions = {}): PatchLocalStateResult {
+  for (const k of Object.keys(patch)) {
+    if (!KEY_RE.test(k) || k.split('.').some((s) => FORBIDDEN_SEG.has(s))) throw new ChromePrefsError('invalid_key', `invalid preference key "${k}"`);
+  }
+  if ((opts.isRunning ?? isBrowserRunning)(userDataDir)) throw new ChromePrefsError('browser_running', 'The browser is running: Local State is only written while it is closed');
+  const file = join(userDataDir, 'Local State');
+  if (!existsSync(file)) return { path: file, changed: false, skipped: 'missing' };
+  let root: unknown;
+  try { root = JSON.parse(readFileSync(file, 'utf8')); } catch { return { path: file, changed: false, skipped: 'corrupt' }; }
+  if (!isObj(root)) return { path: file, changed: false, skipped: 'corrupt' };
+  if (opts.requireDict) {
+    let cur: unknown = root;
+    for (const s of opts.requireDict.split('.')) cur = isObj(cur) ? cur[s] : undefined;
+    if (!isObj(cur)) return { path: file, changed: false, skipped: 'no_entry' };
+  }
+  let changed = false;
+  for (const [k, v] of Object.entries(patch)) if (setPath(root, k, v)) changed = true;
+  if (!changed) return { path: file, changed: false };
+  const tmp = `${file}.abx-${process.pid}-${Date.now()}.tmp`;
+  try { writeFileSync(tmp, JSON.stringify(root), 'utf8'); renameSync(tmp, file); }
+  catch (e) {
+    try { unlinkSync(tmp); } catch { /* not created */ }
+    throw new ChromePrefsError('io', `Could not write ${file}: ${(e as Error).message}`);
+  }
+  return { path: file, changed: true };
+}

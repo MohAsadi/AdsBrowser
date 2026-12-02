@@ -1,0 +1,8 @@
+/* Batch 6a: desktop shell panels (loaded by core/css.js loadCss('desktop')). Colours come from the tokens in style.css. */
+.dev-kv { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.dev-k { min-width: 70px; color: var(--muted); font-size: 12px; }
+.dev-url, .dev-key { font-family: ui-monospace, Consolas, monospace; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; overflow-wrap: anywhere; }
+.dev-snip { display: flex; flex-direction: column; gap: 4px; }
+.dev-snip-head { justify-content: space-between; align-items: center; }
+.dev-pre { margin: 0; padding: 8px 10px; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
+#dev-api-port { width: 110px; }

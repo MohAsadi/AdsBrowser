@@ -10,6 +10,7 @@ import { launch, stopProfile, checkProxy, act } from '../../core/profile-actions
 import { ago } from '../../core/profile-view.js';
 import { tint, tagColor, statusColor } from '../../core/organizer.js';
 import { loadCss } from '../../core/css.js';
+import { t, fmtDateTime, fmtNumber, onLocaleChange } from '../../core/i18n.js';
 import { registerInit, openDialog } from '../../registry.js';
 
 loadCss('profiles');
@@ -24,39 +25,41 @@ async function history(p, box) {
     const d = await api('GET', '/history?' + new URLSearchParams({ limit: '8', profileId: p.id }).toString());
     if (my !== token || openId !== p.id) return;
     const ev = [...(d.events || [])].reverse();
-    box.replaceChildren(...(ev.length ? ev.map((e) => el('li', null, el('span', { class: 'when', text: ago(e.ts) }), el('span', { text: ' ' + e.action.replace(/_/g, ' ') }), e.details || e.after !== undefined ? el('span', { class: 'hint', text: ' ' + brief(e.details ?? { before: e.before, after: e.after }) }) : null)) : [el('li', { class: 'hint', text: 'No history yet.' })]));
-  } catch { box.replaceChildren(el('li', { class: 'hint', text: 'History is not available.' })); }
+    box.replaceChildren(...(ev.length ? ev.map((e) => el('li', null, el('span', { class: 'when', text: ago(e.ts) }), el('span', { text: ' ' + e.action.replace(/_/g, ' ') }), e.details || e.after !== undefined ? el('span', { class: 'hint', text: ' ' + brief(e.details ?? { before: e.before, after: e.after }) }) : null)) : [el('li', { class: 'hint', text: t('prof.drawer.noHistory', 'No history yet.') })]));
+  } catch { box.replaceChildren(el('li', { class: 'hint', text: t('prof.drawer.historyUnavailable', 'History is not available.') })); }
 }
 
 function fill() {
   const p = state.profiles.find((x) => x.id === openId);
   if (!p) { close(); return; }
   const running = isRunning(p), { os, label } = presetOf(p);
+  const none = t('prof.drawer.none', 'None');
   const hist = el('ul', { class: 'plain hist' });
+  const proxyUrl = `${p.proxy ? p.proxy.type : ''}://${p.proxy ? p.proxy.host : ''}:${p.proxy ? p.proxy.port : ''}`;
   const proxy = p.proxy ? el('div', { class: 'stack' },
-    el('span', { text: `${p.proxy.type}://${p.proxy.host}:${p.proxy.port}${p.proxy.username ? ' (login set)' : ''}` }),
-    p.proxyCheck ? el('span', { class: p.proxyCheck.ok ? 'ok' : 'err', text: (p.proxyCheck.ok ? 'Working: ' + describeCheck(p.proxyCheck) : 'Last check failed') + ' - ' + ago(p.proxyCheck.at) }) : el('span', { class: 'hint', text: 'Not checked yet' }),
-    btnOf(state.checking.has(p.id) ? 'Checking...' : 'Check proxy now', () => checkProxy(p), 'ghost')) : el('span', { class: 'hint', text: 'No proxy (direct connection)' });
-  const tags = el('span', { class: 'chips' }, ...(p.tags || []).map((t) => tint(el('span', { class: 'tag', text: t }), tagColor(t))));
-  const head = el('div', { class: 'dhead' }, avatar(p, 'big', running), el('div', { class: 'grow' }, el('h2', { id: 'pm-drawer-title', text: p.name }), el('p', { class: 'hint', text: running ? 'Running' : 'Stopped' })),
-    btnOf('Close', close, 'ghost'));
+    el('span', { text: p.proxy.username ? t('prof.drawer.proxyLogin', '{url} (login set)', { url: proxyUrl }) : proxyUrl }),
+    p.proxyCheck ? el('span', { class: p.proxyCheck.ok ? 'ok' : 'err', text: (p.proxyCheck.ok ? t('prof.drawer.proxyWorking', 'Working: {info}', { info: describeCheck(p.proxyCheck) }) : t('prof.drawer.proxyFailed', 'Last check failed')) + ' - ' + ago(p.proxyCheck.at) }) : el('span', { class: 'hint', text: t('prof.drawer.notChecked', 'Not checked yet') }),
+    btnOf(state.checking.has(p.id) ? t('prof.drawer.checking', 'Checking...') : t('prof.drawer.checkProxy', 'Check proxy now'), () => checkProxy(p), 'ghost')) : el('span', { class: 'hint', text: t('prof.drawer.noProxy', 'No proxy (direct connection)') });
+  const tags = el('span', { class: 'chips' }, ...(p.tags || []).map((tg) => tint(el('span', { class: 'tag', text: tg }), tagColor(tg))));
+  const head = el('div', { class: 'dhead' }, avatar(p, 'big', running), el('div', { class: 'grow' }, el('h2', { id: 'pm-drawer-title', text: p.name }), el('p', { class: 'hint', text: running ? t('prof.drawer.running', 'Running') : t('prof.drawer.stopped', 'Stopped') })),
+    btnOf(t('prof.drawer.close', 'Close'), close, 'ghost'));
   const actions = el('div', { class: 'actions dact' },
-    running ? btnOf('Stop', () => stopProfile(p), 'danger-solid') : btnOf('Launch', () => launch(p), 'primary'),
-    btnOf('Edit', () => { close(); openDialog('edit', p); }), btnOf('Duplicate...', () => { close(); openDialog('duplicate', p); }),
-    btnOf('Move to trash', () => { close(); act(() => api('DELETE', `/profiles/${enc(p.id)}`), 'Moved to trash'); }, 'danger'));
+    running ? btnOf(t('prof.drawer.stop', 'Stop'), () => stopProfile(p), 'danger-solid') : btnOf(t('prof.drawer.launch', 'Launch'), () => launch(p), 'primary'),
+    btnOf(t('prof.drawer.edit', 'Edit'), () => { close(); openDialog('edit', p); }), btnOf(t('prof.drawer.duplicate', 'Duplicate...'), () => { close(); openDialog('duplicate', p); }),
+    btnOf(t('prof.drawer.trash', 'Move to trash'), () => { close(); act(() => api('DELETE', `/profiles/${enc(p.id)}`), t('prof.drawer.movedToTrash', 'Moved to trash')); }, 'danger'));
   panel.replaceChildren(head, actions, el('dl', { class: 'ddl' },
-    row('Folder', p.group || 'Unfiled'),
-    row('Status', p.status ? tint(el('span', { class: 'chip status-chip', text: p.status }), statusColor(p.status)) : 'None'),
-    row('Hardware', `${OS_LABEL[os] || os || 'Default'}${label ? ' - ' + label : ''}`),
-    row('Window', p.windowMode === 'emulated' ? 'Emulated screen size' : 'Natural window'),
-    row('Tags', p.tags && p.tags.length ? tags : 'None'),
-    row('Created', p.createdAt ? new Date(p.createdAt).toLocaleString() : ''),
-    row('Last used', p.lastUsedAt ? `${new Date(p.lastUsedAt).toLocaleString()} (${ago(p.lastUsedAt)})` : 'Never'),
-    row('Launches', String(p.launchCount || 0)),
-    row('Start pages', p.startPages && p.startPages.length ? p.startPages.join(', ') : 'None'),
-    row('Extensions', String((p.extensions || []).length)),
-    row('Notes', p.notes || 'None'),
-    row('Proxy', proxy)), el('h3', { text: 'Recent history' }), hist);
+    row(t('prof.drawer.folder', 'Folder'), p.group || t('prof.drawer.unfiled', 'Unfiled')),
+    row(t('prof.drawer.status', 'Status'), p.status ? tint(el('span', { class: 'chip status-chip', text: p.status }), statusColor(p.status)) : none),
+    row(t('prof.drawer.hardware', 'Hardware'), `${OS_LABEL[os] || os || t('prof.drawer.default', 'Default')}${label ? ' - ' + label : ''}`),
+    row(t('prof.drawer.window', 'Window'), p.windowMode === 'emulated' ? t('prof.drawer.winEmulated', 'Emulated screen size') : t('prof.drawer.winNatural', 'Natural window')),
+    row(t('prof.drawer.tags', 'Tags'), p.tags && p.tags.length ? tags : none),
+    row(t('prof.drawer.created', 'Created'), p.createdAt ? fmtDateTime(p.createdAt) : ''),
+    row(t('prof.drawer.lastUsed', 'Last used'), p.lastUsedAt ? `${fmtDateTime(p.lastUsedAt)} (${ago(p.lastUsedAt)})` : t('prof.drawer.never', 'Never')),
+    row(t('prof.drawer.launches', 'Launches'), fmtNumber(p.launchCount || 0)),
+    row(t('prof.drawer.startPages', 'Start pages'), p.startPages && p.startPages.length ? p.startPages.join(', ') : none),
+    row(t('prof.drawer.extensions', 'Extensions'), fmtNumber((p.extensions || []).length)),
+    row(t('prof.drawer.notes', 'Notes'), p.notes || none),
+    row(t('prof.drawer.proxy', 'Proxy'), proxy)), el('h3', { text: t('prof.drawer.recent', 'Recent history') }), hist);
   history(p, hist);
 }
 function openFor(id) {
@@ -85,4 +88,5 @@ registerInit(() => {
     if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.matches && ev.target.matches('.pcard, #rows tr[data-id]') && ev.key === ' ' && !state.trash) { ev.preventDefault(); openFor(ev.target.dataset.id); }
   });
   on('render', () => { if (!panel.hidden && openId && !document.querySelector('dialog[open]')) fill(); });
+  onLocaleChange(() => { if (!panel.hidden && openId) fill(); }); // re-label the open drawer in place
 });

@@ -9,6 +9,7 @@ import { loadPresets, load, OS_LABEL } from '../core/data.js';
 import { launch } from '../core/profile-actions.js';
 import { attachFolderList, refreshOrganizer } from '../core/organizer.js';
 import { emit } from '../core/bus.js';
+import { t, tn } from '../core/i18n.js';
 import { registerDialog } from '../registry.js';
 
 // ---------- quick create ----------
@@ -16,7 +17,7 @@ function buildSwatches() {
   const box = $('cr-swatches');
   if (box.children.length) return;
   SWATCHES.forEach((c, i) => {
-    const input = el('input', { type: 'radio', name: 'cr-color', value: c, 'aria-label': 'Color ' + (i + 1) });
+    const input = el('input', { type: 'radio', name: 'cr-color', value: c, 'aria-label': t('dlg.create.color-n', 'Color {n}', { n: i + 1 }) });
     const sw = el('span', { class: 'sw' }); sw.style.setProperty('--sw', c);
     input.addEventListener('change', updatePreview);
     box.append(el('label', null, input, sw));
@@ -33,8 +34,8 @@ function fillPresetSelect() {
   const presets = state.presets || [];
   sel.replaceChildren();
   if (!presets.length) {
-    for (const os of ['windows', 'macos', 'linux']) sel.append(el('option', { value: 'os:' + os, text: OS_LABEL[os] + ' (generic)' }));
-    $('cr-preset-hint').textContent = 'Hardware presets are not available from this server; a generic profile for the chosen OS will be created.';
+    for (const os of ['windows', 'macos', 'linux']) sel.append(el('option', { value: 'os:' + os, text: t('dlg.create.generic', '{os} (generic)', { os: OS_LABEL[os] }) }));
+    $('cr-preset-hint').textContent = t('dlg.create.no-presets', 'Hardware presets are not available from this server; a generic profile for the chosen OS will be created.');
     return;
   }
   for (const os of ['windows', 'macos', 'linux']) {
@@ -48,7 +49,7 @@ function fillPresetSelect() {
 }
 function presetHint() {
   const pr = (state.presets || []).find((x) => x.id === $('cr-preset').value);
-  $('cr-preset-hint').textContent = pr ? [pr.gpu, pr.screen && `${pr.screen.width}x${pr.screen.height}`, pr.dpr && `@${pr.dpr}x`, pr.cores && pr.cores + ' cores', pr.memoryGb && pr.memoryGb + ' GB', pr.laptop ? 'laptop' : 'desktop'].filter(Boolean).join(' · ') : '';
+  $('cr-preset-hint').textContent = pr ? [pr.gpu, pr.screen && `${pr.screen.width}x${pr.screen.height}`, pr.dpr && `@${pr.dpr}x`, pr.cores && tn('dlg.create.cores', pr.cores, { one: '{n} core', other: '{n} cores' }), pr.memoryGb && t('dlg.create.gb', '{n} GB', { n: pr.memoryGb }), pr.laptop ? t('dlg.create.laptop', 'laptop') : t('dlg.create.desktop', 'desktop')].filter(Boolean).join(' · ') : '';
 }
 async function openCreate() {
   buildSwatches();
@@ -71,24 +72,24 @@ async function testProxy() {
   const out = $('cr-proxy-result');
   const s = $('cr-proxy').value.trim();
   out.className = 'hint';
-  if (!s) { out.textContent = 'Enter a proxy first.'; return; }
+  if (!s) { out.textContent = t('dlg.create.proxy-empty', 'Enter a proxy first.'); return; }
   try { parseProxy(s); } catch (e) { out.textContent = e.message; out.className = 'hint proxy-bad'; return; }
-  out.textContent = 'Testing...';
+  out.textContent = t('dlg.create.proxy-testing', 'Testing...');
   $('cr-proxy-test').disabled = true;
   try {
     let d;
     try { d = await api('POST', '/proxies/check', { proxy: s }); }
     catch (e) { if (e.status === 400 && /proxies/i.test(e.message)) d = await api('POST', '/proxies/check', { proxies: [s] }); else throw e; }
     const r = (d && d.results && d.results[0]) || (d && d.result) || d;
-    if (r && r.ok) { out.textContent = 'Working: ' + (describeCheck(r) || 'OK'); out.className = 'hint proxy-ok'; }
-    else { out.textContent = explainProxyError((r && r.error) || 'The proxy did not respond.'); out.className = 'hint proxy-bad'; }
+    if (r && r.ok) { out.textContent = t('dlg.create.proxy-working', 'Working: {detail}', { detail: describeCheck(r) || t('dlg.create.ok', 'OK') }); out.className = 'hint proxy-ok'; }
+    else { out.textContent = explainProxyError((r && r.error) || t('dlg.create.proxy-silent', 'The proxy did not respond.')); out.className = 'hint proxy-bad'; }
   } catch (e) { out.textContent = explainProxyError(e.message); out.className = 'hint proxy-bad'; }
   $('cr-proxy-test').disabled = false;
 }
 async function submitCreate(andLaunch) {
   $('cr-err').textContent = '';
   const name = $('cr-name').value.trim();
-  if (!name) { $('cr-err').textContent = 'Give the profile a name.'; $('cr-name').focus(); return; }
+  if (!name) { $('cr-err').textContent = t('dlg.create.name-required', 'Give the profile a name.'); $('cr-name').focus(); return; }
   setCreateBusy(true);
   try {
     const body = { name, color: crColor(), windowMode: $('cr-wm-emulated').checked ? 'emulated' : 'natural' };
@@ -106,7 +107,7 @@ async function submitCreate(andLaunch) {
     $('cr-proxy').value = '';
     $('dlg-create').close();
     await load();
-    toast('ok', `Created ${name}`);
+    toast('ok', t('dlg.create.created', 'Created {name}', { name }));
     if (andLaunch && prof && prof.id) await launch(prof);
   } catch (e) { $('cr-err').textContent = e.message; setCreateBusy(false); }
 }

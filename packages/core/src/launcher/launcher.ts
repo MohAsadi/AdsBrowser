@@ -8,6 +8,7 @@ import type { IpInfo, NotApplied, FingerprintOverrides } from '../fingerprint/in
 import { describeFingerprintCapabilities, type FingerprintCapabilities } from '../engine/capabilities.js';
 import { applyChromePrefs } from '../engine/chromePrefs.js';
 import { planChromePrefs } from '../engine/fingerprintPrefs.js';
+import { applyIdentity } from '../engine/identityPrefs.js';
 import type { FullFingerprint } from '../fingerprint/index.js';
 import { LocalForwarder, probeUpstream, canonicalTimezone, utcOffsetMinutes } from '../proxy/index.js';
 import { EnginePinner, binaryBasename, type EngineInfo } from './enginePin.js';
@@ -18,6 +19,10 @@ import { applyBookmarks } from '../features/bookmarks.js';
 import type { Vault } from '../vault/vault.js';
 import { CdpClient } from '../automation/cdp.js';
 import { applyEmulation, type EmulationHandle } from '../engine/cdpEmulation.js';
+import { applyMobileOverlay, mobileProblems } from '../engine/mobile.js';
+import { getMobileDevice, type MobileDevice } from '../fingerprint/mobilePresets.js';
+import type { EngineManager, EngineEntry } from '../engine/registry.js';
+import { knownIssuesFor } from '../engine/registry.js';
 
 export interface LauncherOptions {
   store: ProfileStore;
@@ -65,12 +70,14 @@ export interface LauncherOptions {
   };
   /** Optional at-rest vault: profile data dirs are decrypted on start and re-sealed on stop. */
   vault?: Vault;
+  /** Engine registry (Batch 5): resolves a profile's `engineId` to its own adapter + pinner so several engines run side by side. Without it every profile uses `adapter`. */
+  engines?: EngineManager;
 }
 
 export interface GeoReport { country: string; timezone: string; utcOffsetMinutes: number; sources?: string[]; singleSource?: boolean; cached?: boolean }
 
 /** Structured, non-fatal launch warning (also written to the audit log where applicable). */
-export interface LaunchWarning { code: 'engine_drift' | 'engine_unverified' | 'geo_fail_open' | 'webrtc_forced' | 'prefs_skipped' | 'fingerprint_incoherent'; message: string; [k: string]: unknown }
+export interface LaunchWarning { code: 'engine_drift' | 'engine_unverified' | 'engine_known_issue' | 'mobile_not_applied' | 'mobile_partial' | 'geo_fail_open' | 'webrtc_forced' | 'prefs_skipped' | 'fingerprint_incoherent'; message: string; [k: string]: unknown }
 
 export interface RunningInfo {
   profileId: string; pid: number; port: number; wsEndpoint: string; startedAt: number;
@@ -87,6 +94,10 @@ export interface RunningInfo {
   emulationLimitations?: string[];
   /** Real Chromium major of a patched engine the expected fingerprint was generated for (absent for stock/legacy or when not derivable). */
   engineMajor?: number;
+  /** Registry id of the engine this profile ran on (Batch 5; absent without an engine registry). */
+  engineId?: string;
+  /** Mobile device emulated in this launch (Batch 5), or the reason it was not applied. */
+  mobile?: { device: string; family: 'android' | 'ios'; orientation: 'portrait' | 'landscape'; applied: boolean; reason?: string; /** what a patched engine keeps of its own (not overridable over CDP) */ partial?: string[] };
   /** Fingerprint override parameters (non-auto) this engine really applied in this launch. */
   appliedOverrides: string[];
   /** Overrides that are stored but NOT applied by this engine/window mode (the browser shows its real/engine value). */
@@ -190,19 +201,35 @@ export class Launcher {
   constructor(private readonly opts: LauncherOptions) { this.pinner = opts.enginePinner ?? new EnginePinner(opts.adapter); }
 
   get engineId() { return this.opts.adapter.id; }
+  /** The engine registry (Batch 5), when wired. */
+  get engineManager(): EngineManager | undefined { return this.opts.engines; }
+
+  /** Adapter + pinner for this profile: its registry engine when it pins one, else the default engine. */
+  private async engineFor(profile: Profile): Promise<{ adapter: EngineAdapter; pinner: EnginePinner; engineId?: string; entry?: EngineEntry }> {
+    const mgr = this.opts.engines;
+    if (profile.engineId && mgr && profile.engineId !== mgr.defaultId) {
+      const r = await mgr.resolve(profile.engineId);
+      if (!r) throw new LauncherError('no_engine', `Engine "${profile.engineId}" is not installed (this profile is pinned to it): pick another engine for the profile or reinstall that engine`);
+      return { adapter: r.adapter, pinner: r.pinner, engineId: r.entry.id, entry: r.entry };
+    }
+    return { adapter: this.opts.adapter, pinner: this.pinner, ...(mgr?.defaultId ? { engineId: mgr.defaultId } : {}) };
+  }
+  /** Adapter used for previews/capabilities of a profile (falls back to the default engine when its own is missing). */
+  async adapterFor(profile: Profile): Promise<EngineAdapter> { try { return (await this.engineFor(profile)).adapter; } catch { return this.opts.adapter; } }
 
   /** What the active engine really applies per fingerprint parameter (see engine/capabilities.ts). */
-  fingerprintCapabilities(windowMode?: 'natural' | 'emulated'): FingerprintCapabilities {
-    return describeFingerprintCapabilities(this.opts.adapter, windowMode ? { windowMode } : {});
+  fingerprintCapabilities(windowMode?: 'natural' | 'emulated', adapter: EngineAdapter = this.opts.adapter): FingerprintCapabilities {
+    return describeFingerprintCapabilities(adapter, windowMode ? { windowMode } : {});
   }
 
   /** The effective fingerprint a launch of this profile would use (no network: exit-IP values are reported as such). */
   async previewFingerprint(profile: Profile, windowMode?: 'natural' | 'emulated') {
     const wm = windowMode ?? ((profile.windowMode ?? 'natural') === 'natural' ? 'natural' : 'emulated');
-    const caps = this.fingerprintCapabilities(wm);
+    const adapter = await this.adapterFor(profile);
+    const caps = this.fingerprintCapabilities(wm, adapter);
     let chromeMajor: number | undefined;
-    if (this.opts.adapter.capabilities?.cdpEmulation !== true) {
-      try { const b = await this.opts.adapter.locate(); const m = b ? this.opts.adapter.chromeMajor?.(b) : undefined; if (typeof m === 'number' && m > 0) chromeMajor = m; } catch { /* unknown */ }
+    if (adapter.capabilities?.cdpEmulation !== true) {
+      try { const b = await adapter.locate(); const m = b ? adapter.chromeMajor?.(b) : undefined; if (typeof m === 'number' && m > 0) chromeMajor = m; } catch { /* unknown */ }
     }
     return { caps, chromeMajor, ...buildEffectiveReport(profile as never, caps, chromeMajor !== undefined ? { chromeMajor } : {}) };
   }
@@ -265,11 +292,13 @@ export class Launcher {
       this.opts.audit?.record('launch.locked', { profileId });
       throw new LauncherError('locked', 'Profile is password protected: wrong or missing password');
     }
-    const binary = await this.opts.adapter.locate();
+    const eng = await this.engineFor(profile);
+    const adapter = eng.adapter;
+    const binary = await adapter.locate();
     this.checkCancelled(entry);
     if (!binary) throw new LauncherError('no_engine', 'Browser engine is not installed');
     const warnings: LaunchWarning[] = [];
-    const engine = await this.verifyEngine(profileId, profile, binary, warnings);
+    const engine = await this.verifyEngine(profileId, profile, binary, warnings, eng.pinner, eng.engineId);
     this.checkCancelled(entry);
     const port = await freePort();
     this.checkCancelled(entry);
@@ -282,12 +311,12 @@ export class Launcher {
     // Patched engines report their REAL Chromium major in the UA/client hints: generate the expected fingerprint for that major so what we
     // validate/record/report matches the engine. Stock (full CDP emulation) and engines with an unknown version keep the default major.
     let engineMajor: number | undefined;
-    if (this.opts.adapter.capabilities?.cdpEmulation !== true) {
-      try { const m = this.opts.adapter.chromeMajor?.(binary); if (typeof m === 'number' && Number.isInteger(m) && m > 0) engineMajor = m; } catch { /* unknown version */ }
+    if (adapter.capabilities?.cdpEmulation !== true) {
+      try { const m = adapter.chromeMajor?.(binary); if (typeof m === 'number' && Number.isInteger(m) && m > 0) engineMajor = m; } catch { /* unknown version */ }
     }
     // Headful + 'natural' (the default): a normal, freely resizable window on the real monitor. Headless is always emulated.
     const natural = !o.headless && (profile.windowMode ?? 'natural') === 'natural';
-    const caps = describeFingerprintCapabilities(this.opts.adapter, { windowMode: natural ? 'natural' : 'emulated' });
+    const caps = describeFingerprintCapabilities(adapter, { windowMode: natural ? 'natural' : 'emulated' });
     // ONE resolver (fingerprint/overrides.ts) shared with GET /profiles/:id/fingerprint: generate, overlay stored keys, apply overrides.
     const resolved = resolveEffectiveFingerprint(profile as never, { ...(engineMajor !== undefined ? { chromeMajor: engineMajor } : {}), caps });
     let fp = resolved.fp;
@@ -298,6 +327,17 @@ export class Launcher {
       if (!forced) throw new LauncherError('start_failed', 'Incoherent fingerprint: ' + problems.join('; '));
       warnings.push({ code: 'fingerprint_incoherent', message: 'Forced overrides make the fingerprint incoherent: ' + problems.join('; ') });
     }
+    // Batch 5: a mobile device defines UA/client hints/platform/screen/viewport/DPR; contradicting overrides refuse the launch (like an incoherent fingerprint).
+    let mobileDev: MobileDevice | undefined;
+    if (profile.mobile) {
+      const mp = mobileProblems({ mobile: profile.mobile, fingerprintOverrides: profile.fingerprintOverrides as never, windowMode: profile.windowMode }, { headless: !!o.headless });
+      if (mp.problems.length) {
+        if (!forced) throw new LauncherError('start_failed', 'Incoherent mobile profile: ' + mp.problems.join('; '));
+        warnings.push({ code: 'fingerprint_incoherent', message: 'Forced overrides contradict the mobile device: ' + mp.problems.join('; ') });
+      }
+      mobileDev = getMobileDevice(profile.mobile.device);
+    }
+    for (const k of eng.entry ? knownIssuesFor(eng.entry.kind, eng.entry.version) : []) warnings.push({ code: 'engine_known_issue', message: `${k.title}: ${k.workaround}`, issue: k.id, severity: k.severity });
 
     // Proxy: credentials never reach the command line; a loopback forwarder holds them.
     let proxy = profile.proxy;
@@ -360,13 +400,35 @@ export class Launcher {
       }
     }
 
+    // In-window identity (Batch 4): profile name + colour theme shown by Chrome itself, written while the browser is closed (never fatal).
+    try { applyIdentity(userDataDir, { name: profile.name, color: profile.color }); }
+    catch (e) {
+      this.opts.audit?.record('launch.identity_failed', { profileId, error: (e as Error).message });
+      warnings.push({ code: 'prefs_skipped', message: 'The profile name/colour were not written into the browser window: ' + (e as Error).message });
+    }
+
     // CDP extension loading: start on about:blank, load, then open the start pages so content scripts apply.
-    const cdpExt = !!extensionDirs?.length && this.opts.adapter.extensionLoading === 'cdp';
-    const emulationCap = this.opts.adapter.capabilities?.cdpEmulation;
+    const cdpExt = !!extensionDirs?.length && adapter.extensionLoading === 'cdp';
+    const emulationCap = adapter.capabilities?.cdpEmulation;
     const emulate = !!emulationCap && this.opts.emulation !== false;
     // Start pages are opened over CDP AFTER emulation/extensions are in place so no page script runs un-emulated.
+    // Mobile device (Batch 5): needs the CDP emulation layer AND an emulated window (a natural window cannot lock the viewport).
+    let mobileFp: FullFingerprint | undefined; let mobileInfo: RunningInfo['mobile'];
+    if (profile.mobile && mobileDev) {
+      const orientation = profile.mobile.orientation === 'landscape' ? 'landscape' : 'portrait';
+      const why = !emulate ? 'this engine has no CDP emulation layer' : natural ? 'the window mode is natural (set it to "emulated", or start headless)' : undefined;
+      if (why) { warnings.push({ code: 'mobile_not_applied', message: `Mobile device ${mobileDev.label} was NOT applied: ${why}`, device: mobileDev.id }); mobileInfo = { device: mobileDev.id, family: mobileDev.family, orientation, applied: false, reason: why }; }
+      else {
+        mobileFp = applyMobileOverlay(fp as FullFingerprint, mobileDev, orientation);
+        // Live-verified (fingerprint-chromium 148): the engine's own --fingerprint-platform wins for navigator.userAgentData.platform and navigator.platform;
+        // UA string, mobile flag, model, touch, viewport/DPR/screen are applied over CDP.
+        const partial = emulationCap === 'partial' ? ['navigator.platform', 'userAgentData.platform'] : undefined;
+        if (partial) warnings.push({ code: 'mobile_partial', message: `Mobile device ${mobileDev.label} is only PARTIALLY applied on this patched engine: ${partial.join(', ')} keep the engine's desktop value.`, device: mobileDev.id });
+        mobileInfo = { device: mobileDev.id, family: mobileDev.family, orientation, applied: true, ...(partial ? { partial } : {}) };
+      }
+    }
     const deferStart = cdpExt || emulate;
-    const adapterArgs = this.opts.adapter.buildLaunchArgs({
+    const adapterArgs = adapter.buildLaunchArgs({
         profileId,
         userDataDir,
         fingerprint: resolved.engineSeed !== fp.seed ? { ...fp, seed: resolved.engineSeed } : fp,
@@ -428,10 +490,10 @@ export class Launcher {
         entry.cdp = c; // kept open for the browser's lifetime when emulating: overrides vanish with the session
         this.checkCancelled(entry);
         if (emulate) {
-          const h = await applyEmulation(c, fp, {
+          const h = await applyEmulation(c, mobileFp ?? fp, {
             scope: emulationCap === 'partial' ? (natural ? 'geo' : 'partial') : 'full',
             natural,
-            uaOverride: emulationCap === 'partial' && resolved.applied.includes('userAgent'),
+            uaOverride: emulationCap === 'partial' && (resolved.applied.includes('userAgent') || !!mobileFp),
             onFailure: (err, t) => { entry.degraded = true; this.opts.audit?.record('emulation.degraded', { profileId, error: err.message, target: t.type }); },
           });
           entry.emu = h;
@@ -462,21 +524,28 @@ export class Launcher {
       ...(warnings.length ? { warnings } : {}), ...(geo ? { geo } : {}),
       ...(entry.emu ? { emulationLimitations: [...entry.emu.limitations] } : {}),
       ...(engineMajor !== undefined ? { engineMajor } : {}),
+      ...(eng.engineId ? { engineId: eng.engineId } : {}), ...(mobileInfo ? { mobile: mobileInfo } : {}),
       appliedOverrides: [...resolved.applied], notApplied: [...resolved.notApplied],
     };
     // Legacy profiles (no pin) are pinned on their first successful launch.
-    if (engine && !profile.engine) this.opts.store.pinEngineIfUnset(profileId, engine, 'lazy');
+    if (engine && !profile.engine) this.opts.store.pinEngineIfUnset(profileId, engine, 'lazy', profile.engineId ? eng.engineId : undefined);
     if (upstream && entry.forwarder) this.startMonitor(profileId, entry, upstream, entry.forwarder);
     return entry.info;
   }
 
   /** Compare the located binary with the profile's pin. Returns the measured engine (undefined if it could not be hashed). */
-  private async verifyEngine(profileId: string, profile: Profile, binary: string, warnings: LaunchWarning[]): Promise<EngineInfo | undefined> {
+  private async verifyEngine(profileId: string, profile: Profile, binary: string, warnings: LaunchWarning[], pinner: EnginePinner = this.pinner, engineRef?: string): Promise<EngineInfo | undefined> {
     const strict = this.opts.strictEngine ?? process.env.ABX_ENGINE_STRICT === '1';
     let actual: EngineInfo | undefined;
     let err = '';
-    try { actual = await this.pinner.infoFor(binary); } catch (e) { err = String((e as Error)?.message ?? e).slice(0, 200); }
+    try { actual = await pinner.infoFor(binary); } catch (e) { err = String((e as Error)?.message ?? e).slice(0, 200); }
     const pin = profile.engine;
+    // Batch 5: a pin taken for ANOTHER registry engine than the one the profile now selects (e.g. a duplicated profile, or an engine chosen at
+    // create time) is not drift: it is re-pinned once to the selected engine. Drift of the SAME engine is still detected below.
+    if (pin && actual && profile.engineId && engineRef && pin.engineRef !== engineRef) {
+      await this.opts.store.repinEngine(profileId, { info: actual, engineRef }).catch(() => undefined);
+      return actual;
+    }
     if (!pin) {
       if (!actual && strict) throw new LauncherError('engine_drift', `Cannot verify the engine binary: ${err}`);
       return actual;

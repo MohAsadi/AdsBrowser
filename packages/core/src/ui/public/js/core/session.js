@@ -1,4 +1,5 @@
 // Session token handling and inactivity logout. The token lives in sessionStorage only and is dropped after 15 minutes idle.
+import { t } from './i18n.js';
 import { state } from './state.js';
 import { $ } from './dom.js';
 import { msg } from './toast.js';
@@ -29,7 +30,7 @@ export function showLogin() {
 export function bumpIdle() {
   if (!state.token) return;
   clearTimeout(idleTimer);
-  idleTimer = setTimeout(() => { logout(); msg('Signed out after 15 minutes of inactivity.', true); }, IDLE_MS);
+  idleTimer = setTimeout(() => { logout(); msg(t('core.session.idle', 'Signed out after 15 minutes of inactivity.'), true); }, IDLE_MS);
 }
 for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchstart']) document.addEventListener(ev, bumpIdle, { capture: true, passive: true });
 setUnauthorizedHandler(logout);

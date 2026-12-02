@@ -93,3 +93,10 @@ bash: `node -e "for (const r of require('./tests/evidence/report.json').results)
   Playwright/Puppeteer/Selenium leak results are informational.
 * Criterion 3 online scanning is heuristic text matching (pages change); the full-page screenshots are the source of truth and must be reviewed by a human.
 * Criterion 5 also scans the whole data dir for A's unique marker after the purge.
+
+## Engine management and mobile emulation tests (packages/core/test/eng-*.test.ts)
+Run with the rest of the core suite (`npm test`, serial). None of them downloads or installs anything from the network.
+- `eng-registry` / `eng-launch`: engine discovery, lock verification, known issues, default config, per-profile engine, pin/drift/re-pin, side-by-side launches (fake engines).
+- `eng-install`: the in-app installer against a LOCAL fake release/download server only (pinned vs unpinned, confirmation gates, SHA/size mismatch, redirect allow-list, abort, cleanup). Needs `tar` (bsdtar ships with Windows 10+).
+- `eng-mobile` / `eng-ui`: device presets, overlay coherence, CDP commands, API validation, static UI audit.
+- `eng-live` (skipped when no browser): mobile presets on installed Chrome (`userAgentData.mobile`, `maxTouchPoints`, `(pointer: coarse)`, viewport/DPR, CDP touch events) and fingerprint-chromium 148 + 150 + stock Chrome running at the same time from `<repo>/engines`. It only RUNS installed engines.

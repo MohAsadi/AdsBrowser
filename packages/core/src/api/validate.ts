@@ -1,7 +1,7 @@
 /** Strict request-body validation for the API. Every failure is an HttpError(400) with a fixed, safe message. */
 import { HttpError } from './http.js';
 import { randomInt } from 'node:crypto';
-import { getPreset } from '../fingerprint/presets.js';
+import { getPreset, getMobileDevice } from '../fingerprint/presets.js';
 import { OverrideError, parseStoredOverrides } from '../fingerprint/overrides.js';
 import { parseProxy } from '../proxy/parse.js';
 import type { ProxyConfig } from '../engine/adapter.js';
@@ -177,7 +177,9 @@ export function validateProfileData(b: O, partial: boolean, deps: ProfileDeps = 
     out.name = b.name;
   }
   // Create: `preset` at the top level (with no fingerprint, or a fingerprint without seed/os) is shorthand for fingerprint.preset.
-  if (!partial || 'fingerprint' in b) out.fingerprint = checkFingerprint(b.fingerprint, partial ? undefined : b.preset);
+  // Batch 5: a mobile device id as the create-time `preset` means "the device's base desktop preset + this mobile device overlay".
+  const mobileByPreset = !partial && typeof b.preset === 'string' ? getMobileDevice(b.preset) : undefined;
+  if (!partial || 'fingerprint' in b) out.fingerprint = checkFingerprint(b.fingerprint, partial ? undefined : (mobileByPreset ? mobileByPreset.basePreset : b.preset));
   if ('fingerprintOverrides' in b) {
     if (b.fingerprintOverrides === null) out.fingerprintOverrides = undefined;
     else {
@@ -199,6 +201,17 @@ export function validateProfileData(b: O, partial: boolean, deps: ProfileDeps = 
   if ('windowMode' in b) {
     if (b.windowMode === null) out.windowMode = undefined;
     else out.windowMode = oneOf(b, 'windowMode', ['natural', 'emulated'] as const);
+  }
+  if ('mobile' in b || mobileByPreset) {
+    if (b.mobile === null) out.mobile = undefined;
+    else if (b.mobile !== undefined) {
+      const m = obj(b.mobile, 'mobile'); exact(m, ['device', 'orientation'], 'mobile');
+      const dev = str(m, 'device', { min: 1, max: 64 })!;
+      if (!getMobileDevice(dev)) bad('mobile.device is not a known mobile device id');
+      out.mobile = { device: dev, ...(m.orientation !== undefined ? { orientation: oneOf(m, 'orientation', ['portrait', 'landscape'] as const) } : {}) };
+    } else if (mobileByPreset) out.mobile = { device: mobileByPreset.id };
+    // A natural window cannot lock the viewport, so a new mobile profile defaults to an emulated window.
+    if (out.mobile && !partial && !('windowMode' in b)) out.windowMode = 'emulated';
   }
   if ('notes' in b) {
     if (b.notes !== null && (typeof b.notes !== 'string' || b.notes.length > 20000)) bad('notes must be a string (max 20000)');

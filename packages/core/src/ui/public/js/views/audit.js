@@ -1,4 +1,5 @@
 // Audit log view.
+import { t, fmtNumber, fmtDateTime } from '../core/i18n.js';
 import { $, showTable } from '../core/dom.js';
 import { brief } from '../core/util.js';
 import { api } from '../core/api.js';
@@ -12,12 +13,13 @@ async function loadAudit(verify) {
   try {
     const d = await api('GET', '/audit?limit=200' + (verify ? '&verify=1' : ''));
     if (d.verify) {
-      chain.textContent = `Hash chain ${d.verify.ok ? 'OK' : 'BROKEN'}: ${d.verify.entries} entries checked${d.verify.reason ? ' (' + d.verify.reason + ')' : ''}${d.verify.brokenAt ? ' at entry ' + d.verify.brokenAt : ''}.`;
+      const v = d.verify, extra = (v.reason ? ' (' + v.reason + ')' : '') + (v.brokenAt ? ' ' + t('view.audit.brokenAt', 'at entry {n}', { n: fmtNumber(v.brokenAt) }) : '');
+      chain.textContent = (v.ok ? t('view.audit.chainOk', 'Hash chain OK: {count} entries checked', { count: fmtNumber(v.entries) }) : t('view.audit.chainBroken', 'Hash chain BROKEN: {count} entries checked', { count: fmtNumber(v.entries) })) + extra + '.';
       chain.className = d.verify.ok ? 'ok' : 'err';
-    } else { chain.textContent = `${d.total} entries (not verified yet).`; chain.className = ''; }
-    showTable('a-table', ['#', 'Time', 'Action', 'Profile', 'Detail'], [...d.entries].reverse().map((e) => [
-      e.seq, new Date(e.ts).toLocaleString(), e.action, e.profileId ? nameOf(e.profileId) : '', brief(e.detail),
-    ]), 'The audit log is empty.');
+    } else { chain.textContent = t('view.audit.unverified', '{count} entries (not verified yet).', { count: fmtNumber(d.total) }); chain.className = ''; }
+    showTable('a-table', ['#', t('view.audit.time', 'Time'), t('view.audit.action', 'Action'), t('view.audit.profile', 'Profile'), t('view.audit.detail', 'Detail')], [...d.entries].reverse().map((e) => [
+      e.seq, fmtDateTime(e.ts), e.action, e.profileId ? nameOf(e.profileId) : '', brief(e.detail),
+    ]), t('view.audit.empty', 'The audit log is empty.'));
   } catch (e) { chain.textContent = ''; $('a-table').replaceChildren(); msg(e.message, true); }
 }
 
@@ -27,4 +29,4 @@ function init() {
 }
 
 registerView({ id: 'audit', elId: 'view-audit', show: () => loadAudit(false), init });
-registerSidebarItem({ id: 'audit', domId: 'tab-audit', label: 'Audit', icon: 'shield', order: 70, section: 'views', view: 'audit' });
+registerSidebarItem({ id: 'audit', domId: 'tab-audit', label: () => t('nav.audit', 'Audit'), icon: 'shield', order: 70, section: 'views', view: 'audit' });
