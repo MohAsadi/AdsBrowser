@@ -1,3 +1,4 @@
+import './core/css.js'; // feature stylesheets: features call loadCss('<name>') from core/css.js
 // ABX manager UI bootstrap. Vanilla ES modules, no inline scripts. All user data is rendered via textContent only.
 // Layout: core/ (api, state, dom, toast, dialog, store, session, ...), views/, dialogs/, features/ (plug-ins), registry.js.
 import { state } from './core/state.js';

@@ -28,6 +28,8 @@ const ASSETS: Record<string, { file: string; type: string }> = {
 // path is matched against this pattern and re-checked to stay inside the js directory (no "..", no "%", no "\\").
 const JS_PATH = /^\/js\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.js$/;
 const JS_TYPE = 'text/javascript; charset=utf-8';
+// Feature stylesheets (public/css/<name>.css), loaded at runtime by js/core/css.js via <link>; same strict path shape.
+const CSS_PATH = /^\/css\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.css$/;
 
 class HttpError extends Error { constructor(readonly status: number, msg: string) { super(msg); } }
 
@@ -57,6 +59,7 @@ export function createUiServer(opts: UiOptions) {
   const token = opts.token ?? randomBytes(24).toString('base64url');
   const pub = publicDir();
   const jsRoot = resolve(pub, 'js');
+  const cssRoot = resolve(pub, 'css');
   // The page only ever talks to this server (/api/* proxy), so connect-src is 'self'.
   const CSP = "default-src 'self'; connect-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
   const secHeaders = {
@@ -95,6 +98,10 @@ export function createUiServer(opts: UiOptions) {
       file = resolve(pub, pathname.slice(1));
       if (!file.startsWith(jsRoot + sep)) throw new HttpError(404, 'Not found');
       type = JS_TYPE;
+    } else if (CSS_PATH.test(pathname) && !pathname.includes('..')) {
+      file = resolve(pub, pathname.slice(1));
+      if (!file.startsWith(cssRoot + sep)) throw new HttpError(404, 'Not found');
+      type = 'text/css; charset=utf-8';
     } else throw new HttpError(404, 'Not found');
     let data: Buffer;
     try { data = await readFile(file); } catch { throw new HttpError(404, 'Not found'); }
