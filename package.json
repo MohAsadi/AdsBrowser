@@ -14,6 +14,7 @@
     "desktop:package": "node scripts/desktop-package.mjs",
     "desktop:shortcut": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/desktop-shortcut.ps1",
     "desktop:test": "node scripts/desktop-test.mjs",
-    "i18n:check": "node scripts/i18n-check.mjs"
+    "i18n:check": "node scripts/i18n-check.mjs",
+    "desktop:install": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/desktop-install.ps1"
   }
 }

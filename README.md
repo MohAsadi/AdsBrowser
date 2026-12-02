@@ -88,6 +88,18 @@ The pinned release (150.0.7871.186) is embedded with its size and digest; a mism
 - Still unverified: Pixelscan / BrowserScan / Iphey and WebRTC through a proxy (need `ABX_ACCEPT_PROXY`), Selenium (`CHROMEDRIVER_PATH`).
 - Start the manager with `npm start` (asks for the master password, hidden).
 
+## Desktop app: build, install, uninstall (Windows)
+```powershell
+npm install
+npm run build
+npm run desktop:build      # packages dist-desktopAdsBrowser-win32-x64 (Electron; unsigned, so SmartScreen may warn once)
+npm run desktop:install    # per-user install to %LOCALAPPDATA%ProgramsAdsBrowser + Desktop and Start Menu shortcuts
+```
+- First launch asks you to **create a master password** (encrypts the profile store; it cannot be recovered). "Remember on this PC" is optional and uses Windows account encryption.
+- Your data lives in `%APPDATA%AdsBrowser`; installing or updating never touches it. The installer refuses to run while the app is open.
+- The patched browser engine is NOT bundled: install it yourself with `node scripts/setup-engine.mjs` (see the engine section) or pick a chrome.exe in File > Choose engine. Without one the app falls back to stock Chrome/Edge (no fingerprint spoofing).
+- Uninstall: `& "$env:LOCALAPPDATAProgramsAdsBrowserUninstall-AdsBrowser.ps1"` (keeps your data; add `-RemoveData` to delete it after typing DELETE).
+
 ## What is NOT here (and why)
 - **A real engine.** Detection resistance comes from the engine (patched Chromium), not this shell. Candidates are in `SPEC.md`. Download and vet a binary yourself; the adapter's flag names are provisional until tested against it.
 - Cloud sync, teams/roles, billing, cloud phones, mobile apps, certifications (out of scope for a personal tool).
