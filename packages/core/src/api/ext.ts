@@ -4,6 +4,9 @@ import type { ApiOptions } from './server.js';
 import * as fingerprintModule from './ext-fingerprint.js';
 import * as automationModule from './ext-automation.js';
 import * as profilesModule from './ext-profiles.js';
+import * as accountsModule from './ext-accounts.js';
+import * as enginesModule from './ext-engines.js';
+import * as importModule from './ext-import.js';
 
 /**
  * Plug-in route modules, one per feature batch, so parallel work never touches the same file.
@@ -22,5 +25,5 @@ export interface ExtCtx {
 export type ExtHandler = (req: IncomingMessage, res: ServerResponse, url: URL, parts: string[], method: string) => Promise<boolean>;
 
 export function createExtHandlers(ctx: ExtCtx): ExtHandler[] {
-  return [fingerprintModule.create(ctx), automationModule.create(ctx), profilesModule.create(ctx)];
+  return [fingerprintModule.create(ctx), automationModule.create(ctx), profilesModule.create(ctx), accountsModule.create(ctx), enginesModule.create(ctx), importModule.create(ctx)];
 }
