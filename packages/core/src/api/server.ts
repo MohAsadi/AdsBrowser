@@ -12,6 +12,7 @@ import type { ExtensionManager } from '../features/extensions.js';
 import type { CheckOptions } from '../proxy/check.js';
 import type { ChangeIpOptions, ChangeIpResult, Clock } from '../proxy/rotation.js';
 import { HttpError } from './http.js';
+import { createExtHandlers } from './ext.js';
 import { createFeatures, launcherHttpError, type ApiSettings, type CdpLike } from './features.js';
 import { bad, maskProxy, obj, validateProfileData } from './validate.js';
 import type { Vault } from '../vault/vault.js';
@@ -155,6 +156,7 @@ export function createApiServer(opts: ApiOptions) {
   }
 
   const features = createFeatures({ opts, send, readBody, requireProfile });
+  const extHandlers = createExtHandlers({ opts, send, readBody, requireProfile, features });
   const validateData = (b: unknown, partial: boolean) => validateProfileData(obj(b, 'body'), partial, features.profileDeps());
   const exportDir = resolve(opts.exportDir ?? process.env.ABX_EXPORT_DIR ?? (opts.state?.dir ? join(opts.state.dir, 'exports') : join(tmpdir(), 'abx-exports')));
   const vaultApi = opts.vault ? createVaultRoutes({ exportDir, vault: opts.vault, store: opts.store, launcher: opts.launcher, audit: opts.audit, send, readBody, requireProfile, validateProfile: (raw) => validateData(raw, false) as ProfileData }) : undefined;
@@ -188,6 +190,7 @@ export function createApiServer(opts: ApiOptions) {
     }
     if (vaultApi && (await vaultApi.handle(req, res, url, parts.slice(1), method))) return;
     if (await features.handle(req, res, url, parts.slice(1), method)) return;
+    for (const h of extHandlers) if (await h(req, res, url, parts.slice(1), method)) return;
     if (r1 !== 'profiles') throw new HttpError(404, 'Not found');
 
     if (!id) {
