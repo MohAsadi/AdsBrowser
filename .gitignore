@@ -10,3 +10,4 @@ abx-data/
 dist-desktop/
 packages/desktop/out/
 !packages/desktop/src/icon.png
+*.pid
