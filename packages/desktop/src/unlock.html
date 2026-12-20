@@ -22,7 +22,27 @@
     <p id="err" class="err" role="alert" hidden></p>
     <button id="go" type="submit">Unlock</button>
     <button id="forget" type="button" class="link" hidden>Forget saved password</button>
+    <button id="restore-link" type="button" class="link" hidden>Restore from a move file...</button>
   </form>
+  <section id="restore" hidden>
+    <h2>Restore from a move file</h2>
+    <p class="muted">Restores everything from a move file (.abxmove) made on another PC into this fresh installation.</p>
+    <p id="restore-file" class="muted"></p>
+    <form id="restore-form" autocomplete="off">
+      <label>Passphrase of the move file <input id="rpass" type="password" autocomplete="off" spellcheck="false"></label>
+      <progress id="rprog" max="100" value="0" hidden></progress>
+      <p id="rmsg" class="muted" hidden></p>
+      <p id="rerr" class="err" role="alert" hidden></p>
+      <button id="rgo" type="submit">Restore</button>
+      <button id="rcancel" type="button" class="link">Back</button>
+    </form>
+    <div id="rdone" hidden>
+      <p><strong id="rsum"></strong></p>
+      <p>Now type your <strong>ORIGINAL master password</strong> (the one you used on the other PC) and press Unlock.</p>
+      <ul id="rnotes" class="muted"></ul>
+      <button id="rback" type="button">Continue</button>
+    </div>
+  </section>
 </main>
 <script src="unlock.js"></script>
 </body>

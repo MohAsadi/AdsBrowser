@@ -1,0 +1,17 @@
+/* "Move to another PC" panel and wizards (loaded by core/css.js loadCss('migrate')). Colours come from the tokens in style.css. */
+.migfield { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
+.migfield input[type=text], .migfield input[type=password] { width: 100%; max-width: 420px; }
+.migcheck { align-items: flex-start; margin: 8px 0; }
+.migsub { display: block; }
+.miglist { max-height: 200px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; margin: 6px 0; display: flex; flex-direction: column; gap: 4px; }
+.migsel { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
+.migdest { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+.migmeter { display: flex; gap: 8px; align-items: center; margin: 2px 0 6px; }
+.migmeter meter { width: 160px; }
+.migprogress progress { width: 100%; height: 14px; }
+.migwarn ul, .mighelp ul { margin: 4px 0 8px; padding-inline-start: 20px; }
+.mighelp h4 { margin: 10px 0 2px; }
+.migtable { width: 100%; border-collapse: collapse; }
+.migtable th, .migtable td { text-align: start; padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.migtable .ok { color: var(--ok, #2e7d32); }
+.migtable .rowbad td { background: var(--panel2); }

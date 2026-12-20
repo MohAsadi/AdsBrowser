@@ -7,6 +7,7 @@ import * as profilesModule from './ext-profiles.js';
 import * as accountsModule from './ext-accounts.js';
 import * as enginesModule from './ext-engines.js';
 import * as importModule from './ext-import.js';
+import * as migrateModule from './ext-migrate.js';
 
 /**
  * Plug-in route modules, one per feature batch, so parallel work never touches the same file.
@@ -21,9 +22,12 @@ export interface ExtCtx {
   requireProfile: (id: string) => Profile;
   /** The object returned by createFeatures() (history recording, runners, profileDeps, ...). */
   features: any;
+  /** Objects one plug-in module publishes for another (e.g. ext-profiles' MetaStore for ext-migrate). Filled in createExtHandlers. */
+  shared?: Record<string, any>;
 }
 export type ExtHandler = (req: IncomingMessage, res: ServerResponse, url: URL, parts: string[], method: string) => Promise<boolean>;
 
-export function createExtHandlers(ctx: ExtCtx): ExtHandler[] {
-  return [fingerprintModule.create(ctx), automationModule.create(ctx), profilesModule.create(ctx), accountsModule.create(ctx), enginesModule.create(ctx), importModule.create(ctx)];
+export function createExtHandlers(base: ExtCtx): ExtHandler[] {
+  const ctx: ExtCtx = base.shared ? base : { ...base, shared: {} };
+  return [fingerprintModule.create(ctx), automationModule.create(ctx), profilesModule.create(ctx), accountsModule.create(ctx), enginesModule.create(ctx), importModule.create(ctx), migrateModule.create(ctx)];
 }

@@ -59,6 +59,10 @@ const HELP = [
   '  sessions export --ids a,b --file F.abxs [--include-data] [--max-mb N] [--oversize error|skip] [--overwrite]',
   '                  (profiles must be stopped; --file is written by the API server and must end in .abxs; password: env ABX_BUNDLE_PASSWORD or --password-file F)',
   '  sessions import --file F.abxs        (same password rules)',
+  '  migrate export (--ids a,b | --all) --file F.abxmove [--no-secrets] [--no-state] [--include-trash] [--include-audit] [--max-gb N] [--overwrite]',
+  '  migrate inspect --file F.abxmove [--deep] | import --file F [--profiles a,b] [--state templates,workflows,schedules,proxyLibrary,statuses,accounts,extensions|all] [--no-apply-secrets]',
+  '  migrate status | abort            (Move to another PC: ONE encrypted file with profiles, cookies, passwords and settings; --file is relative to the export folder;',
+  '                                     passphrase (min 12): env ABX_MOVE_PASSWORD, --password-file F, or --password - (stdin); NEVER as an argument value)',
   '  store upgrade-kdf                    (master password: env ABX_PASSWORD or --password-file F; keeps a store.db.scrypt-backup)',
   '  robot <id> (--sites a,b | --sites-file F) [--fraction all|half|third|random|0.5] [--dwell-min MS --dwell-max MS]',
   '              [--block-media] [--accept-consent] [--no-scroll] [--no-shuffle] [--timeout MS]',
@@ -83,7 +87,7 @@ const HELP = [
 ].join('\n');
 
 interface Parsed { pos: string[]; flags: Record<string, string | true> }
-const BOOL_FLAGS = new Set(['json', 'headless', 'trash', 'help', 'only-working', 'block-media', 'accept-consent', 'no-scroll', 'no-shuffle', 'dry-run', 'remove', 'verify', 'start', 'allow-remote', 'overwrite', 'include-data', 'auto-start', 'stop-after', 'no-wait']);
+const BOOL_FLAGS = new Set(['json', 'headless', 'trash', 'help', 'only-working', 'block-media', 'accept-consent', 'no-scroll', 'no-shuffle', 'dry-run', 'remove', 'verify', 'start', 'allow-remote', 'overwrite', 'include-data', 'auto-start', 'stop-after', 'no-wait', 'all', 'no-secrets', 'no-state', 'include-trash', 'include-audit', 'deep', 'no-apply-secrets']);
 /** Flags whose value is a secret: also accepted as --<name>-file F, or '-' for stdin. */
 const SECRET_FLAGS = new Set(['key', 'password', 'old', 'new', 'token', 'change-url']);
 const LOOPBACK = /^(localhost|127(?:\.\d{1,3}){3}|::1)$/i;
@@ -450,6 +454,41 @@ export async function runCli(argv: string[], ctx: CliEnv = {}): Promise<number> 
         const file = str(flags, 'file'); if (!file) throw new UsageError('--file is required');
         emit(await client.importSessions({ path: resolvePath(file), password: bundlePassword() }), (d) => [`imported ${d.created.length}, errors ${d.errors.length}`, ...d.created.map((c: any) => `  ${c.id}\t${c.name}${c.dataRestored ? '\t(data restored)' : ''}`), ...d.errors.map((e: any) => `  ${e.sourceId}: ${e.message}`)].join('\n'));
       } else throw new UsageError(`Unknown sessions subcommand: ${sub ?? '(none)'}`);
+    } else if (cmd === 'migrate') {
+      const pwArg = flags.password;
+      if (typeof pwArg === 'string' && pwArg !== '-') throw new UsageError('The passphrase must not be passed as an argument: use ABX_MOVE_PASSWORD, --password-file F or --password - (stdin)');
+      const movePassword = (): string => {
+        const pw = secret('password', ['ABX_MOVE_PASSWORD']);
+        if (!pw) throw new UsageError('Passphrase required: set ABX_MOVE_PASSWORD, pass --password-file F, or --password - (stdin)');
+        return pw;
+      };
+      const file = () => { const f = str(flags, 'file'); if (!f) throw new UsageError('--file is required'); return f; };
+      if (sub === 'export') {
+        const ids = str(flags, 'ids');
+        if ((ids === undefined) === (flags.all !== true)) throw new UsageError('Give either --ids a,b or --all');
+        const body: Record<string, unknown> = { path: file(), password: movePassword(), wait: true, ...(ids ? { ids: csv(ids) } : { all: true }) };
+        if (flags['no-secrets'] === true) body.includeSecrets = false;
+        if (flags['no-state'] === true) body.includeState = false;
+        if (flags['include-trash'] === true) body.includeTrash = true;
+        if (flags['include-audit'] === true) body.includeAudit = true;
+        if (flags.overwrite === true) body.overwrite = true;
+        const gb = str(flags, 'max-gb'); if (gb !== undefined) { if (!/^\d+$/.test(gb)) throw new UsageError('--max-gb must be a whole number'); body.maxGB = Number(gb); }
+        emit(await client.request('POST', '/v1/migrate/export', body), (d) => [`exported ${d.profiles} profile(s), ${d.bytes} bytes to ${d.path}`, d.secrets ? `  cookies ${d.secrets.cookies}, passwords ${d.secrets.passwords} (skipped: ${d.secrets.skippedCookies} cookies, ${d.secrets.skippedPasswords} passwords)` : '  no cookies/passwords included', ...(d.warnings ?? []).map((w: string) => `  warning: ${w}`)].join(NL));
+      } else if (sub === 'inspect') {
+        emit(await client.request('POST', '/v1/migrate/inspect', { path: file(), password: movePassword(), ...(flags.deep === true ? { deep: true } : {}) }), (d) => [`move file from ${d.createdAt} (app ${d.appVersion}), verified: ${d.verified}`, ...d.profiles.map((p: any) => `  ${p.id}\t${p.name}${p.vaulted ? '\t(vault)' : ''}${p.secrets ? `\tcookies ${p.secrets.cookies}, passwords ${p.secrets.passwords}` : ''}`), ...(d.warnings ?? []).map((w: string) => `  warning: ${w}`)].join(NL));
+      } else if (sub === 'import') {
+        const st = str(flags, 'state');
+        const all = ['templates', 'workflows', 'schedules', 'proxyLibrary', 'statuses', 'accounts', 'extensions'];
+        const names = st === undefined ? [] : st === 'all' ? all : csv(st);
+        for (const n of names) if (!all.includes(n)) throw new UsageError(`Unknown --state item: ${n}`);
+        const pr = str(flags, 'profiles');
+        const body = { path: file(), password: movePassword(), mode: 'merge', wait: true, options: { profiles: pr ? csv(pr) : 'all', state: Object.fromEntries(names.map((n) => [n, true])), ...(flags['no-apply-secrets'] === true ? { applySecrets: false } : {}) } };
+        emit(await client.request('POST', '/v1/migrate/import', body), (d) => [...d.profiles.map((p: any) => `  ${p.status}\t${p.sourceId} -> ${p.newId ?? '-'}\t${p.newName ?? p.name}${p.error ? ' (' + p.error + ')' : ''}${p.warnings?.length ? ' [' + p.warnings.length + ' warning(s)]' : ''}`), ...(d.warnings ?? []).map((w: string) => `  warning: ${w}`)].join(NL));
+      } else if (sub === 'status') {
+        emit(await client.request('GET', '/v1/migrate/status'), (d) => `${d.phase}${d.busy ? ` (${d.profilesDone}/${d.profilesTotal})` : ''}${d.error ? ': ' + d.error : ''}`);
+      } else if (sub === 'abort') {
+        emit(await client.request('POST', '/v1/migrate/abort', {}), (d) => (d.aborted ? 'aborting' : 'nothing is running'));
+      } else throw new UsageError(`Unknown migrate subcommand: ${sub ?? '(none)'}`);
     } else if (cmd === 'store') {
       if (sub !== 'upgrade-kdf') throw new UsageError(`Unknown store subcommand: ${sub ?? '(none)'}`);
       const pw = secret('password', ['ABX_PASSWORD']);

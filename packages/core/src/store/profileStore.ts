@@ -541,6 +541,11 @@ export class ProfileStore {
     return out;
   }
 
+  /** Consistent copy of the whole database (VACUUM INTO) for "Move to another PC". `dest` must not exist. Rows stay encrypted under this store's key. */
+  snapshotTo(dest: string): void {
+    this.db.prepare('VACUUM INTO ?').run(dest);
+  }
+
   close() { this.db.close(); }
 
   private hydrate(r: any): Profile {

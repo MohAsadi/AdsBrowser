@@ -13,3 +13,4 @@ import './desktop/index.js'; // Batch 6a: desktop shell (API access panel, tray/
 import './accounts/index.js'; // Batch 4: platform accounts (TOTP, login helper, import), launch-at-start flag
 import './import/index.js'; // Batch 7: importers from other products + Check this profile
 import './engines/index.js'; // Batch 5: engine management (registry, per-profile engine, install/update with confirmation) + mobile emulation presets
+import './migrate/index.js'; // Move to another PC: export/import wizard (encrypted .abxmove with profiles, cookies, passwords)

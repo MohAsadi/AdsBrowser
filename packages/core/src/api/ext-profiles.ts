@@ -25,6 +25,7 @@ export function create(ctx: ExtCtx): ExtHandler {
   let key: Buffer | undefined;
   try { key = ctx.opts.state ? store.deriveSubKey('profiles-meta-v1') : undefined; } catch { key = undefined; }
   const meta = new MetaStore(key && ctx.opts.state ? { dir: ctx.opts.state.dir, key } : {});
+  if (ctx.shared) ctx.shared.meta = meta; // read by ext-migrate (proxy library / folders travel in a move file)
   const pctx: PCtx = {
     ...ctx, meta,
     needBody: async (req, max) => obj(await ctx.readBody(req, max), 'body'),

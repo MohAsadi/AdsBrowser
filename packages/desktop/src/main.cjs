@@ -9,6 +9,7 @@ const { Config, resolveEngine } = require('./config.cjs');
 const { parseLaunchProfile } = require('./launch-arg.cjs');
 const A = require('./api-access.cjs');
 const { trayTemplate } = require('./tray.cjs');
+const M = require('./move.cjs');
 
 const PKG = app.isPackaged;
 const exeDir = path.dirname(process.execPath);
@@ -62,6 +63,20 @@ const keyStore = new A.KeyStore({ dir: userData, safeStorage });
 let idleTimer = null;
 // Per-profile shortcut: `--launch-profile=<uuid>` (first instance argv, or second-instance argv). Held until the backend is unlocked, then started once.
 let pendingLaunch = parseLaunchProfile(process.argv);
+
+// ---- Move to another PC: first-run restore (unlock screen) + the Settings panel's file bridge ----
+const coreDist = PKG ? path.join(resDir, 'backend', 'dist') : path.join(__dirname, '..', '..', 'core', 'dist');
+const moveTokens = new M.TokenStore();
+const restoreH = M.makeRestoreHandler({
+  dataDir, backendRunning: () => backend.running, tokens: moveTokens, log,
+  loadRestore: () => import(require('node:url').pathToFileURL(path.join(coreDist, 'migrate', 'restore.js')).href),
+});
+const moveBridge = M.makeMoveBridge({
+  tokens: moveTokens,
+  backendInfo: () => (backend.running && backend.info ? { api: backend.info.api, apiKey: backend.info.apiKey } : null),
+  showSave: (o) => dialog.showSaveDialog(mainWin && !mainWin.isDestroyed() ? mainWin : undefined, { title: 'Save the move file', defaultPath: path.join(app.getPath('documents'), o.defaultName), filters: [{ name: 'AdsBrowser move file', extensions: ['abxmove'] }] }),
+  showOpen: () => dialog.showOpenDialog(mainWin && !mainWin.isDestroyed() ? mainWin : undefined, { title: 'Choose a move file', properties: ['openFile'], filters: [{ name: 'AdsBrowser move file', extensions: ['abxmove'] }, { name: 'All files', extensions: ['*'] }] }),
+});
 
 const storeExists = () => fs.existsSync(path.join(dataDir, 'store.db'));
 const canRemember = () => { try { return safeStorage.isEncryptionAvailable(); } catch { return false; } };
@@ -329,11 +344,37 @@ function initInfo() {
   const saved = !!cfg.get('savedPassword') && canRemember();
   const extra = initExtra; initExtra = {};
   const auto = !extra.error && !backend.running && (TEST_PASSWORD ? true : (storeExists() && saved && !!savedPassword()));
-  return { mode: storeExists() ? 'unlock' : 'create', canRemember: canRemember(), hasSaved: saved, noEngine: !engine.path, autoUnlock: auto, ...extra };
+  return { mode: storeExists() ? 'unlock' : 'create', canRestore: restoreH.canRestore(), canRemember: canRemember(), hasSaved: saved, noEngine: !engine.path, autoUnlock: auto, ...extra };
 }
 ipcMain.handle('abx:init', (ev) => (fromUnlock(ev) ? initInfo() : null));
 ipcMain.handle('abx:forget', (ev) => { if (fromUnlock(ev)) cfg.set('savedPassword', null); return true; });
 ipcMain.handle('abx:chooseEngine', async (ev) => { if (!fromUnlock(ev)) return null; await chooseEngine(unlockWin); return initInfo(); });
+ipcMain.handle('abx:restorePick', async (ev) => {
+  if (!fromUnlock(ev)) return { ok: false, code: 'forbidden', message: 'Unexpected caller.' };
+  if (!restoreH.canRestore()) return { ok: false, code: 'target-not-empty', message: 'Restore is only available on a fresh installation.' };
+  try {
+    // TEST-ONLY: the native dialog cannot be driven by the test; honoured only when the data dir is inside the OS temp dir (TEST).
+    const forced = TEST ? process.env.ABX_TEST_MOVE_FILE : '';
+    let file = '';
+    if (forced) file = path.resolve(forced);
+    else {
+      const r = await dialog.showOpenDialog(unlockWin, { title: 'Choose a move file', properties: ['openFile'], filters: [{ name: 'AdsBrowser move file', extensions: ['abxmove'] }, { name: 'All files', extensions: ['*'] }] });
+      if (r.canceled || !r.filePaths[0]) return { ok: true, chosen: false };
+      file = path.resolve(r.filePaths[0]);
+    }
+    const st = fs.statSync(file, { throwIfNoEntry: false });
+    if (!st || !st.isFile()) return { ok: false, code: 'not-found', message: 'The file was not found.' };
+    return { ok: true, chosen: true, token: moveTokens.put(file), name: path.basename(file), size: st.size };
+  } catch { return { ok: false, code: 'error', message: 'Could not open the file.' }; }
+});
+ipcMain.handle('abx:restoreRun', async (ev, args) => {
+  if (!fromUnlock(ev)) return { ok: false, code: 'forbidden', message: 'Unexpected caller.' };
+  const a = args && typeof args === 'object' ? args : {};
+  try {
+    const data = await restoreH.run({ token: a.token, passphrase: a.passphrase, onProgress: (p) => { if (unlockWin && !unlockWin.isDestroyed()) unlockWin.webContents.send('abx:restoreProgress', p); } });
+    return { ok: true, data, info: initInfo() };
+  } catch (e) { return { ok: false, code: e && e.code ? e.code : 'error', message: e && e.message ? e.message : 'Restore failed.' }; }
+});
 ipcMain.handle('abx:unlock', async (ev, args) => {
   if (!fromUnlock(ev)) return { ok: false, code: 'unknown', message: 'Unexpected caller.' };
   const create = !storeExists();
@@ -458,6 +499,11 @@ handleMain('abx:setShell', (args) => {
   }
   return shellInfo();
 });
+handleMain('abx:moveChooseSave', () => moveBridge.chooseSave());
+handleMain('abx:moveFinishExport', (args) => moveBridge.finishExport(args));
+handleMain('abx:moveChooseOpen', () => moveBridge.chooseOpen());
+handleMain('abx:moveStageImport', (args) => moveBridge.stageImport(args));
+handleMain('abx:moveCleanup', (args) => moveBridge.cleanup(args));
 ipcMain.on('abx:command-ready', (ev) => { if (fromMain(ev)) { cmdReady = true; flushCommand(); } });
 
 async function chooseEngine(parent) {

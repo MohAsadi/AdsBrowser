@@ -16,3 +16,10 @@ button { font: inherit; cursor: pointer; }
 .banner { background: #3a2e12; border: 1px solid #7a6420; color: #f3dca0; padding: 10px 12px; border-radius: 6px; margin: 12px 0; font-size: 13px; }
 .err { color: #ff8b8b; background: #3a1616; border: 1px solid #7a2a2a; padding: 8px 10px; border-radius: 6px; }
 [hidden] { display: none !important; }
+#restore { margin-top: 8px; }
+#restore h2 { font-size: 17px; margin: 8px 0 4px; }
+#restore-link { display: block; margin: 14px auto 0; }
+#rgo, #rback { width: 100%; padding: 10px; border: 0; border-radius: 6px; background: #3b7cff; color: #fff; font-weight: 600; margin-top: 8px; }
+#rgo:disabled { opacity: .55; cursor: default; }
+#rcancel { display: block; margin: 12px auto 0; }
+#rprog { width: 100%; }

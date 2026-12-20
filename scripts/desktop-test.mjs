@@ -6,7 +6,7 @@ import http from 'node:http';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -157,6 +157,7 @@ try {
   up = await unlockPage(app);
   await up.waitForFunction(() => document.getElementById('title').textContent !== 'AdsBrowser');
   const t2 = await up.textContent('#title'); ok(t2 === 'Unlock AdsBrowser' && await up.locator('#pw2').isHidden(), `second run shows "Unlock" (title=${t2})`);
+  ok(await up.locator('#restore-link').isHidden(), 'restore link is NOT offered when a store already exists');
   await up.fill('#pw', 'definitely-wrong-pw'); await up.click('#go');
   await up.waitForSelector('#err:not([hidden])', { timeout: 60000 });
   ok(/Wrong master password/.test(await up.textContent('#err')), 'wrong password shows an error on the unlock screen');
@@ -202,7 +203,7 @@ try {
   let pg = L.page;
   const info = async (reveal) => { const r = await br(pg, 'getApiInfo', reveal ? { reveal: true } : undefined); if (!r.ok) throw new Error('getApiInfo: ' + JSON.stringify(r)); return r.data; };
   ok(await pg.evaluate(() => typeof window.abxDesktop === 'object' && window.abxDesktop.isDesktop === true && Object.isFrozen(window.abxDesktop)), 'window.abxDesktop bridge is present (frozen) in the main window');
-  ok((await pg.evaluate(() => Object.keys(window.abxDesktop).sort().join(','))) === 'getApiInfo,getShell,isDesktop,onCommand,openDataDir,openLogs,rotateApiKey,setApiAccess,setShell', 'bridge exposes exactly the agreed narrow surface (no require/process/ipcRenderer)');
+  ok((await pg.evaluate(() => Object.keys(window.abxDesktop).sort().join(','))) === 'getApiInfo,getShell,isDesktop,moveChooseOpen,moveChooseSave,moveCleanup,moveFinishExport,moveStageImport,onCommand,openDataDir,openLogs,rotateApiKey,setApiAccess,setShell', 'bridge exposes exactly the agreed narrow surface (no require/process/ipcRenderer)');
   ok(await pg.evaluate(() => typeof window.require === 'undefined' && typeof window.process === 'undefined' && typeof window.ipcRenderer === 'undefined'), 'no node/electron globals leak into the page (sandbox + contextIsolation)');
   let i0 = await info(false);
   ok(i0.available === true && i0.enabled === false && i0.active === false && !('key' in i0) && !('url' in i0), 'default: API access OFF, no URL/key exposed, encrypted storage available');
@@ -393,6 +394,69 @@ try {
   try { await L.app.close(); } catch { /* already gone */ }
   await sleep(1500);
   ok(survivors().length === 0, 'no process of phase 5 remains');
+
+  // ---------- phase 6: restore from a move file on the first-run unlock screen ----------
+  console.log('phase 6: restore from a move file');
+  const core = pathToFileURL(join(root, 'packages', 'core', 'dist')).href + '/';
+  const { ProfileStore } = await import(core + 'store/profileStore.js');
+  const { exportMoveFile } = await import(core + 'migrate/export.js');
+  const { PENDING_SECRETS_LABEL } = await import(core + 'migrate/pendingSecrets.js');
+  const { plainDataIO } = await import(core + 'vault/index.js');
+  const PW6 = 'original-' + Math.random().toString(36).slice(2, 10), PASS6 = 'move passphrase ' + Math.random().toString(36).slice(2, 10);
+  const srcDir = join(tmp, 'src6'), moveFile = join(tmp, 'bundle6.abxmove');
+  const srcStore = await ProfileStore.open(srcDir, PW6);
+  const sp = srcStore.create({ name: 'MovedProfile', tags: [], fingerprint: { seed: 5, os: 'windows' } });
+  mkdirSync(join(srcStore.userDataDir(sp.id), 'Default'), { recursive: true });
+  writeFileSync(join(srcStore.userDataDir(sp.id), 'Default', 'Preferences'), '{"moved":true}');
+  const sio = plainDataIO((id) => srcStore.userDataDir(id));
+  const fakeAdapter = { collect: async () => ({ cookies: [{ name: 'sid', value: 'v', domain: '.example.com', path: '/', httpOnly: true, secure: true }], passwords: [], warnings: [], stats: { cookies: 1, passwords: 0, skippedCookies: 0, skippedPasswords: 0 } }), apply: async () => ({ cookies: 0, passwords: 0, warnings: [] }), describe: async () => ({}) };
+  await exportMoveFile({
+    appVersion: '0.0.1', dataDir: srcDir, scratchDir: join(srcDir, 'exports'), profiles: srcStore.list(), allProfiles: true, isBusy: () => false,
+    snapshotStore: (d) => srcStore.snapshotTo(d), withData: (id, fn) => sio.read(id, fn), isVaulted: () => false, engineOf: async () => ({}),
+    adapter: fakeAdapter, flushState: () => {}, pendingKey: srcStore.deriveSubKey(PENDING_SECRETS_LABEL),
+    portable: () => ({ accounts: [], templates: [], workflows: [], schedules: [], proxyLibrary: [], folders: [], tagColors: {}, statusColors: {}, views: [], statuses: [], extensions: [] }),
+  }, { passphrase: PASS6, outFile: moveFile });
+  srcStore.close();
+  ok(existsSync(moveFile), 'test bundle (.abxmove) created from a throwaway store with the core dist');
+
+  const d6 = join(tmp, 'data6'), u6 = join(tmp, 'user6');
+  const env6 = { ...env, ABX_DATA_DIR: d6, ABX_USER_DATA_DIR: u6, ABX_TEST_MOVE_FILE: moveFile };
+  delete env6.ABX_DESKTOP_TEST_PASSWORD;
+  app = await _electron.launch({ executablePath: exe, env: env6, timeout: 60000 });
+  up = await unlockPage(app);
+  await up.waitForFunction(() => document.getElementById('title').textContent !== 'AdsBrowser');
+  ok((await up.textContent('#title')) === 'Create master password' && await up.locator('#restore-link').isVisible(), 'fresh data dir: first-run screen offers "Restore from a move file..."');
+  await up.click('#restore-link');
+  await up.waitForSelector('#restore-form:not([hidden])', { timeout: 15000 });
+  ok((await up.textContent('#restore-file')) === 'bundle6.abxmove', 'chosen file name shown (test hook replaced the native dialog)');
+  await up.fill('#rpass', 'not the passphrase'); await up.click('#rgo');
+  await up.waitForSelector('#rerr:not([hidden])', { timeout: 60000 });
+  ok(/wrong passphrase, or the file is damaged/.test(await up.textContent('#rerr')) && !existsSync(join(d6, 'store.db')), 'wrong passphrase: one generic error, nothing restored');
+  await until(async () => !(await up.locator('#rgo').isDisabled()), 20000, 'restore retry enabled');
+  await up.fill('#rpass', PASS6); await up.click('#rgo');
+  await up.waitForSelector('#rdone:not([hidden])', { timeout: 120000 });
+  ok(/1 profile\(s\) restored/.test(await up.textContent('#rsum')) && /ORIGINAL master password/.test(await up.textContent('#rdone')), 'restore done: summary + "type your ORIGINAL master password"');
+  ok(/remembered master password/.test(await up.textContent('#rnotes')) && /API key/.test(await up.textContent('#rnotes')), 'notes state what is not carried (remembered password, API key)');
+  ok(existsSync(join(d6, 'store.db')) && existsSync(join(d6, 'pending-secrets.bin')) && !readFileSync(join(d6, 'pending-secrets.bin')).includes('COOKIE'), 'store.db and the encrypted pending-secrets.bin are in the data dir');
+  await up.click('#rback');
+  await up.waitForFunction(() => document.getElementById('title').textContent === 'Unlock AdsBrowser');
+  ok(await up.locator('#restore-link').isHidden(), 'after restoring, the restore link is gone (store exists)');
+  const wrongOrig = 'wrong-' + PW6;
+  await up.fill('#pw', wrongOrig); await up.click('#go');
+  await up.waitForSelector('#err:not([hidden])', { timeout: 60000 });
+  ok(/Wrong master password/.test(await up.textContent('#err')), 'a different master password does not open the restored store');
+  await until(async () => !(await up.locator('#go').isDisabled()), 20000, 'unlock retry enabled');
+  await up.fill('#pw', PW6); await up.click('#go');
+  mp = await mainPage(app);
+  await mp.waitForSelector('#app:not([hidden])', { timeout: 60000 });
+  const listed = await until(async () => mp.getByText('MovedProfile').first().isVisible().catch(() => false), 60000, 'restored profile listed');
+  ok(listed, 'ORIGINAL master password opens the restored store; the restored profile is listed in the dashboard');
+  const log6 = readFileSync(join(u6, 'logs', 'desktop.log'), 'utf8');
+  ok(/restore ok profiles=1/.test(log6) && !log6.includes(PASS6) && !log6.includes(PW6), 'log records the restore without any passphrase / password');
+  c2 = new Promise((r) => app.process().once('exit', r));
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+  await c2; await sleep(1500);
+  ok(survivors().length === 0, 'no process of phase 6 remains');
 } catch (e) {
   ok(false, `exception: ${e.stack || e}`);
   if (process.env.ABX_TEST_SHOT) { try { await app.windows().find((w) => /127\.0\.0\.1/.test(w.url()))?.screenshot({ path: process.env.ABX_TEST_SHOT }); } catch { /* */ } }
