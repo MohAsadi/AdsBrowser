@@ -230,8 +230,10 @@ Rows are one line each. "Src" = where the feature is named: A = AdsPower, D = Do
 | G18 | API docs / Postman collection / OpenAPI (M,A,D) | MISSING | Route list only in README and `cli HELP`; no OpenAPI or examples |
 | G19 | Headless Linux agent / Docker (A,M) | NOTFEAS | v1 is Windows-only by decision (SPEC) |
 | G20 | CAPTCHA and SMS-code integrations (D scenarios) | NOTFEAS | Deliberately excluded (SPEC, README) |
-| G21 | Human-like typing and cursor in automation (M,A,D) | PARTIAL | `automation/human.ts` + workflow `humanize`; no mouse-path humanisation |
+| G21 | Human-like typing and cursor in automation (M,A,D) | PARTIAL (see G24 for the Task Runner's full model) | `automation/human.ts` + workflow `humanize`; no mouse-path humanisation |
 | G22 | Scenario / template sharing by email or marketplace (A,D) | NOTFEAS | Cloud/marketplace; JSON files can be exchanged manually |
+| G23 | Plain-language task prompt run on many profiles ("AI agent"-like, without an LLM) (A AI) | DONE (local rules) | Task Runner (`docs/TASK-RUNNER.md`): deterministic English parser (search/open/scroll/read/wait/click/type/press/back/tabs/repeat; unknown phrase = error naming it; http/https only, no private targets), plan preview with warnings, staggered start offsets, max concurrency, per-profile proxy required (skipped otherwise), abort/pause per run and profile, global search rate limit (6/min), hard time cap, history without typed text. API `/v1/tasks/*`, CLI `abx task`, UI sidebar "Task Runner". Not an AI: no free-form understanding, no page reasoning |
+| G24 | Humanized input for automation: curved mouse, keyboard rhythm with typos, eased wheel scrolling, reading dwell, think time (M,A,D) | DONE (model) | `automation/humanize/*` (pure seedable planners + CDP drivers, per-profile persona, no observable CDP domains). Unit-tested statistically; live-tested on a local page with trusted-event timing. Reduces obvious bot signals only; no detection-avoidance guarantee. CAPTCHA / consent / block pages pause the profile as `needs_human` and are never solved or clicked |
 
 ### H. Mobile and cloud phone
 

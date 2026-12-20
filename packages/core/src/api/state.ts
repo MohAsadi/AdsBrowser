@@ -27,7 +27,7 @@ export interface StoredWorkflow {
   createdAt: number; updatedAt: number;
 }
 
-export type RunKind = 'workflow' | 'robot' | 'sync' | 'start' | 'stop';
+export type RunKind = 'workflow' | 'robot' | 'sync' | 'start' | 'stop' | 'task';
 export type RunStatus = 'queued' | 'running' | 'ok' | 'error' | 'aborted';
 export interface RunLogEntry { ts: number; path: string; type: string; status: 'ok' | 'error' | 'skipped'; ms: number; message?: string }
 /** One persisted run. Contains NO secrets: variable values, typed text, cookie values and URL queries are never stored. */

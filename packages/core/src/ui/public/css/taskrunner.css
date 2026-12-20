@@ -1,0 +1,19 @@
+/* Task Runner (loaded by core/css.js loadCss('taskrunner')). Colours come from the tokens in style.css. */
+.taskrunner textarea { width: 100%; box-sizing: border-box; min-height: 90px; }
+.taskrule { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; background: var(--panel2); }
+.taskexamples { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+.taskexamples button { text-align: start; }
+.taskplan { margin: 6px 0; padding-inline-start: 22px; }
+.taskplan .depth1 { margin-inline-start: 18px; }
+.taskplan .depth2 { margin-inline-start: 36px; }
+.taskplan .depth3 { margin-inline-start: 54px; }
+.taskerr, .taskalert { color: var(--bad, #c62828); font-weight: 600; }
+.taskwarn { color: var(--warn, #b26a00); }
+.taskprofiles { max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; margin: 6px 0; }
+.tasktable { width: 100%; border-collapse: collapse; }
+.tasktable th, .tasktable td { text-align: start; padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.tasktable .rowbad td { background: var(--panel2); }
+.taskopts { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; max-width: 520px; }
+.taskopt { display: flex; justify-content: space-between; gap: 10px; align-items: center; }
+.taskbanner { border: 2px solid var(--warn, #b26a00); border-radius: 8px; padding: 10px 14px; margin: 10px 0; background: var(--panel2); }
+.taskrow.s-needs_human td { background: var(--panel2); }

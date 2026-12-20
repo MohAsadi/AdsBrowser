@@ -154,7 +154,7 @@ export function create(ctx: ExtCtx): ExtHandler {
     const status = q.get('status') ?? undefined;
     if (status && !['queued', 'running', 'ok', 'error', 'aborted'].includes(status)) bad('Unknown status filter');
     const kind = q.get('kind') ?? undefined;
-    if (kind && !['workflow', 'robot', 'sync', 'start', 'stop'].includes(kind)) bad('Unknown kind filter');
+    if (kind && !['workflow', 'robot', 'sync', 'start', 'stop', 'task'].includes(kind)) bad('Unknown kind filter');
     const short = (k: string) => { const v = q.get(k); if (v && v.length > 100) bad('Filter too long'); return v ?? undefined; };
     const since = q.get('since') === null ? undefined : Number(q.get('since'));
     if (since !== undefined && (!Number.isInteger(since) || since < 0)) bad('since must be an epoch-ms integer');

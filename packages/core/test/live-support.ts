@@ -62,14 +62,15 @@ export interface Stack {
   close(): Promise<void>;
 }
 
-export async function startStack(o: { allowPrivate?: boolean; dir?: string; keepDir?: boolean; startTimeoutMs?: number } = {}): Promise<Stack> {
+export async function startStack(o: { allowPrivate?: boolean; dir?: string; keepDir?: boolean; startTimeoutMs?: number; api?: Record<string, unknown> } = {}): Promise<Stack> {
   const dir = o.dir ?? mkdtempSync(join(tmpdir(), 'abx-live-'));
   const store = new ProfileStore(dir, 'live-pw');
   const launcher = new Launcher({ store, adapter: new StockChromiumAdapter(browserBin), startTimeoutMs: o.startTimeoutMs ?? 45000 });
   const api = createApiServer({
     launcher, store, apiKey: KEY, port: 0, rateLimitPerMin: 1_000_000, state: { dir, password: 'live-pw' },
     changeIp: { allowPrivate: o.allowPrivate === true },
-  });
+    ...(o.api ?? {}),
+  } as Parameters<typeof createApiServer>[0]);
   const { port } = await api.listen();
   const base = `http://127.0.0.1:${port}/v1`;
   const pids = new Set<number>();

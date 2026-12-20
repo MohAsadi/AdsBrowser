@@ -108,6 +108,10 @@ export class ApiClient {
   getWorkflow(id: string) { return this.request('GET', `/v1/workflows/${encodeURIComponent(id)}`); }
   saveWorkflow(body: Record<string, unknown>, id?: string) { return id ? this.request('PATCH', `/v1/workflows/${encodeURIComponent(id)}`, body) : this.request('POST', '/v1/workflows', body); }
   deleteWorkflow(id: string) { return this.request('DELETE', `/v1/workflows/${encodeURIComponent(id)}`); }
+  taskPlan(body: Record<string, unknown>) { return this.request('POST', '/v1/tasks/plan', body); }
+  taskRun(body: Record<string, unknown>) { return this.request('POST', '/v1/tasks/run', body); }
+  taskStatus(id: string) { return this.request('GET', `/v1/tasks/runs/${encodeURIComponent(id)}`); }
+  taskControl(id: string, action: 'abort' | 'pause' | 'resume', profileId?: string) { return this.request('POST', `/v1/tasks/runs/${encodeURIComponent(id)}${profileId ? `/profiles/${encodeURIComponent(profileId)}` : ''}/${action}`, {}); }
   startRuns(body: Record<string, unknown>) { return this.request('POST', '/v1/runs', body); }
   getRun(id: string) { return this.request('GET', `/v1/runs/${encodeURIComponent(id)}`); }
   async listRuns(q: Record<string, string | number> = {}) { const s = new URLSearchParams(Object.entries(q).map(([k, v]) => [k, String(v)])).toString(); return ((await this.request('GET', '/v1/runs' + (s ? '?' + s : '')))?.runs ?? []) as any[]; }

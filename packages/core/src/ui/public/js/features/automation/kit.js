@@ -52,6 +52,7 @@ export function kindLabel(kind) {
     case 'sync': return t('auto.kit.kind.sync', 'synchronizer');
     case 'start': return t('auto.kit.kind.start', 'start');
     case 'stop': return t('auto.kit.kind.stop', 'stop');
+    case 'task': return t('auto.kit.kind.task', 'task runner');
     default: return String(kind);
   }
 }

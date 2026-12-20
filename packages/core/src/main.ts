@@ -173,6 +173,7 @@ async function main() {
     changeIp: { allowPrivate: process.env.ABX_ALLOW_PRIVATE_CHANGE_IP === '1' },
     allowPrivateProxyCheck: process.env.ABX_ALLOW_PRIVATE_PROXY_CHECK === '1',
     trashSweep: {},
+    tasks: { allowLocal: process.env.ABX_TASKS_ALLOW_LOCAL === '1' },
   });
   let boundApi: number, boundUi: number, uiUrl = '';
   let ui: ReturnType<typeof createUiServer> | undefined;

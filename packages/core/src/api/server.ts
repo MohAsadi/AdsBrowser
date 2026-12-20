@@ -20,6 +20,12 @@ import { createVaultRoutes } from './vault.js';
 import { describePresets, describeAllPresets } from '../fingerprint/presets.js';
 
 export interface ApiOptions {
+  /**
+   * Task runner (POST /v1/tasks/*). OPERATOR-level options, never settable through a request: `allowLocal` lets task prompts target
+   * private/loopback addresses (tests, local development; ABX_TASKS_ALLOW_LOCAL=1); `searchPerMinute` is the global search-engine query
+   * limit (default 6); `deps` replaces runner dependencies in tests.
+   */
+  tasks?: { allowLocal?: boolean; searchPerMinute?: number; deps?: Partial<import('../automation/taskprompt/runner.js').TaskRunnerDeps> };
   launcher: Launcher;
   store: ProfileStore;
   apiKey: string;

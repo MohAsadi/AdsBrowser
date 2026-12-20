@@ -14,3 +14,4 @@ import './accounts/index.js'; // Batch 4: platform accounts (TOTP, login helper,
 import './import/index.js'; // Batch 7: importers from other products + Check this profile
 import './engines/index.js'; // Batch 5: engine management (registry, per-profile engine, install/update with confirmation) + mobile emulation presets
 import './migrate/index.js'; // Move to another PC: export/import wizard (encrypted .abxmove with profiles, cookies, passwords)
+import './taskrunner/index.js'; // Task Runner: plain-language task on many profiles, staggered + humanized; CAPTCHAs pause for a human, never solved

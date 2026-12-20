@@ -11,7 +11,7 @@ export const runsTab = {
   id: 'runs', label: () => t('auto.runs.tab', 'Runs'),
   build(host) {
     const status = el('select', { 'aria-label': t('auto.runs.status', 'Status') }, el('option', { value: '', text: t('auto.runs.anyStatus', 'Any status') }), ...['queued', 'running', 'ok', 'error', 'aborted'].map((s) => el('option', { value: s, text: statusLabel(s) })));
-    const kind = el('select', { 'aria-label': t('auto.runs.kind', 'Kind') }, el('option', { value: '', text: t('auto.runs.anyKind', 'Any kind') }), ...['workflow', 'robot', 'sync', 'start', 'stop'].map((s) => el('option', { value: s, text: kindLabel(s) })));
+    const kind = el('select', { 'aria-label': t('auto.runs.kind', 'Kind') }, el('option', { value: '', text: t('auto.runs.anyKind', 'Any kind') }), ...['workflow', 'robot', 'sync', 'start', 'stop', 'task'].map((s) => el('option', { value: s, text: kindLabel(s) })));
     const prof = el('select', { 'aria-label': t('auto.runs.profile', 'Profile') }, el('option', { value: '', text: t('auto.runs.anyProfile', 'Any profile') }));
     const listHost = el('div');
     const detailHost = el('div');

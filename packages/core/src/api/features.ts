@@ -162,6 +162,8 @@ export function createFeatures(deps: FeatureDeps) {
   const CHECK_FAILED = 'Proxy check failed';
   const CHECK_BLOCKED = 'Proxy host is not allowed (private/loopback address)';
 
+  const closers: Array<() => Promise<void> | void> = [];
+
   // ---------- busy leases + CDP ----------
   const busy = new Map<string, { kind: string; ac: AbortController }>();
   const openClients = new Set<CdpLike>();
@@ -182,7 +184,7 @@ export function createFeatures(deps: FeatureDeps) {
     }
   }
 
-  async function withBrowser<T>(id: string, fn: (c: CdpLike) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  async function withBrowser<T>(id: string, fn: (c: CdpLike) => Promise<T>, signal?: AbortSignal, raw = false): Promise<T> {
     const st = launcher.status(id);
     if (!st.running || !st.wsEndpoint) throw new HttpError(409, 'Profile is not running');
     let c: CdpLike;
@@ -191,7 +193,7 @@ export function createFeatures(deps: FeatureDeps) {
     const onAbort = () => { void c.close().catch(() => undefined); };
     if (signal?.aborted) onAbort(); else signal?.addEventListener('abort', onAbort, { once: true });
     try { return await fn(c); }
-    catch (e) { if (e instanceof HttpError) throw e; throw new HttpError(502, 'Browser command failed'); }
+    catch (e) { if (raw || e instanceof HttpError) throw e; throw new HttpError(502, 'Browser command failed'); }
     finally { signal?.removeEventListener('abort', onAbort); openClients.delete(c); await c.close().catch(() => undefined); }
   }
 
@@ -1368,7 +1370,25 @@ export function createFeatures(deps: FeatureDeps) {
     profileDeps, state, startQueued, sweepTrash, settings: effective,
     /** Automation plug-in (api/ext-automation.ts): run history + queue, screenshot folder. */
     runs, shotDir, busyKind: (id: string) => busy.get(id)?.kind,
+    /** Task runner plug-in (api/ext-tasks.ts): profile lease + CDP page, launch through the normal queue, interrupt a leased profile. */
+    taskHost: {
+      session: <T,>(id: string, signal: AbortSignal, timeoutMs: number, fn: (s: { page: CdpTransport; tabs?: TabHost }) => Promise<T>): Promise<T> =>
+        exclusive([id], 'task', timeoutMs, signal, (sig) => withBrowser(id, async (c) => {
+          const page = await c.firstPage();
+          const tabs: TabHost | undefined = c.createPage ? { open: async (url): Promise<TabHandle> => { const p = await c.createPage!(url); return { page: p, close: () => p.close(true), detach: () => p.close(false) }; } } : undefined;
+          try { return await fn({ page, ...(tabs ? { tabs } : {}) }); } finally { await page.close().catch(() => undefined); }
+        }, sig, true)),
+      start: async (id: string, headless: boolean): Promise<void> => {
+        try { await startQueued(() => launcher.start(id, { headless })); }
+        catch (e) { if (e instanceof LauncherError) throw new Error(`launch failed: ${e.code}`); throw e; }
+        state.record({ profileId: id, action: 'started', user: 'automation', details: { headless, task: true } });
+      },
+      stop: async (id: string): Promise<void> => { if (await launcher.stop(id)) state.record({ profileId: id, action: 'stopped', user: 'automation' }); },
+    },
+    /** Plug-ins register cleanup here (called first on close). */
+    addCloser: (fn: () => Promise<void> | void) => { closers.push(fn); },
     async close() {
+      for (const fn of closers) await Promise.resolve(fn()).catch(() => undefined);
       runs.abortAll();
       scheduler.stop();
       if (sweepTimer) clearInterval(sweepTimer);

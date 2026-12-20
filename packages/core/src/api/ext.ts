@@ -8,6 +8,7 @@ import * as accountsModule from './ext-accounts.js';
 import * as enginesModule from './ext-engines.js';
 import * as importModule from './ext-import.js';
 import * as migrateModule from './ext-migrate.js';
+import * as tasksModule from './ext-tasks.js';
 
 /**
  * Plug-in route modules, one per feature batch, so parallel work never touches the same file.
@@ -29,5 +30,5 @@ export type ExtHandler = (req: IncomingMessage, res: ServerResponse, url: URL, p
 
 export function createExtHandlers(base: ExtCtx): ExtHandler[] {
   const ctx: ExtCtx = base.shared ? base : { ...base, shared: {} };
-  return [fingerprintModule.create(ctx), automationModule.create(ctx), profilesModule.create(ctx), accountsModule.create(ctx), enginesModule.create(ctx), importModule.create(ctx), migrateModule.create(ctx)];
+  return [fingerprintModule.create(ctx), automationModule.create(ctx), profilesModule.create(ctx), accountsModule.create(ctx), enginesModule.create(ctx), importModule.create(ctx), migrateModule.create(ctx), tasksModule.create(ctx)];
 }

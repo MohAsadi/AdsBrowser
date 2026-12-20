@@ -46,6 +46,10 @@ const HELP = [
   '  proxies change-ip (--rotation ID | --profile ID)      (calls the stored change-IP URL; max once per 5 s)',
   '  rotations list | add (--profile ID | --proxy host:port) [--interval SEC 60..86400] | remove <id>',
   '                       change-IP URL (a secret): env ABX_CHANGE_IP_URL or --change-url-file F (private/loopback targets are refused)',
+  '  task plan (<prompt words...> | --file F) [--engine google|bing|duckduckgo]     (preview only: parsed plan, warnings; runs nothing)',
+  '  task run (<prompt words...> | --file F) --profiles a,b [--engine E] [--concurrent N] [--start-min SEC] [--start-max SEC] [--pace slow|normal|fast]',
+  '           [--typo-rate 0..0.2] [--allow-no-proxy] [--keep-open] [--time-cap MIN] [--no-wait]   (staggered, humanized, through each profile\'s own proxy; CAPTCHAs are never solved)',
+  '  task status <runId>       task abort <runId> [--profile ID]       task pause|resume <runId> [--profile ID]',
   '  settings get | set [--one-by-one on|off] [--trash-days N (0 = never)]',
   '  localstorage export <id> --origins https://a.com,https://b.com [--out F]    (profile must be running)',
   '  localstorage import <id> --file F      (JSON: [{"origin":"https://a.com","items":{"k":"v"}}] or {"entries":[...]})',
@@ -87,7 +91,7 @@ const HELP = [
 ].join('\n');
 
 interface Parsed { pos: string[]; flags: Record<string, string | true> }
-const BOOL_FLAGS = new Set(['json', 'headless', 'trash', 'help', 'only-working', 'block-media', 'accept-consent', 'no-scroll', 'no-shuffle', 'dry-run', 'remove', 'verify', 'start', 'allow-remote', 'overwrite', 'include-data', 'auto-start', 'stop-after', 'no-wait', 'all', 'no-secrets', 'no-state', 'include-trash', 'include-audit', 'deep', 'no-apply-secrets']);
+const BOOL_FLAGS = new Set(['json', 'headless', 'trash', 'help', 'only-working', 'block-media', 'accept-consent', 'no-scroll', 'no-shuffle', 'dry-run', 'remove', 'verify', 'start', 'allow-remote', 'overwrite', 'include-data', 'auto-start', 'stop-after', 'no-wait', 'all', 'no-secrets', 'no-state', 'include-trash', 'include-audit', 'deep', 'no-apply-secrets', 'allow-no-proxy', 'keep-open', 'screenshots', 'task-headless']);
 /** Flags whose value is a secret: also accepted as --<name>-file F, or '-' for stdin. */
 const SECRET_FLAGS = new Set(['key', 'password', 'old', 'new', 'token', 'change-url']);
 const LOOPBACK = /^(localhost|127(?:\.\d{1,3}){3}|::1)$/i;
@@ -515,6 +519,55 @@ export async function runCli(argv: string[], ctx: CliEnv = {}): Promise<number> 
       emit(await client.workflow(need(1), body), (d) => [`${d.ok ? 'ok' : 'FAILED'}${d.aborted ? ' (aborted)' : ''} in ${d.durationMs}ms${d.error ? ': ' + d.error : ''}`, ...d.logs.map((l: any) => `  ${l.path}\t${l.type}\t${l.status}${l.message ? '\t' + l.message : ''}`)].join('\n'));
     } else if (cmd === 'abort') {
       emit(await client.abortRun(need(1)), (d) => (d.wasBusy ? 'aborting' : 'nothing was running'));
+    } else if (cmd === 'task') {
+      const promptText = (): string => {
+        const f = str(flags, 'file');
+        if (f !== undefined) return rfile(f).trim();
+        const t = pos.slice(2).join(' ').trim();
+        if (!t) throw new UsageError('A prompt is required (words after the subcommand, or --file F)');
+        return t;
+      };
+      const eng = str(flags, 'engine');
+      if (eng !== undefined && !['google', 'bing', 'duckduckgo'].includes(eng)) throw new UsageError('--engine must be google|bing|duckduckgo');
+      const showRun = (d: any) => [`run ${d.id}: ${d.status}  (${Object.entries(d.counts).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`).join(', ')})`, ...d.profiles.map((p: any) => `  ${p.profileId}${TAB}${p.name}${TAB}${p.status}${TAB}${p.stepIndex}/${p.stepTotal}${p.reason ? TAB + p.reason.message : ''}${p.needsHuman ? TAB + 'NEEDS YOU: ' + p.needsHuman.reason : ''}`)].join(NL);
+      if (sub === 'plan') {
+        emit(await client.taskPlan({ prompt: promptText(), ...(eng ? { engine: eng } : {}) }), (d) => d.ok
+          ? [...d.plan.map((l: any, i: number) => `${String(i + 1).padStart(2)}. ${'  '.repeat(l.depth)}${l.text}`), `estimated ${d.estimate.minSec}-${d.estimate.maxSec} s per profile`, ...d.warnings.map((w: string) => 'warning: ' + w)].join(NL)
+          : ['The prompt was not understood:', ...d.errors.map((e: any) => `  - ${e.message}`)].join(NL));
+        return EXIT.OK;
+      } else if (sub === 'run') {
+        const profiles = str(flags, 'profiles');
+        if (!profiles) throw new UsageError('--profiles a,b is required');
+        const o: Record<string, unknown> = {};
+        const nn = (k: string) => { const v = str(flags, k); if (v === undefined) return undefined; const x = Number(v); if (!Number.isFinite(x)) throw new UsageError(`--${k} must be a number`); return x; };
+        const mc = nn('concurrent'); if (mc !== undefined) o.maxConcurrent = mc;
+        const smin = nn('start-min'), smax = nn('start-max');
+        if (smin !== undefined || smax !== undefined) o.startDelay = { minSec: smin ?? 0, maxSec: smax ?? smin ?? 0 };
+        const pace = str(flags, 'pace'); if (pace !== undefined) o.actionPace = pace;
+        const tr = nn('typo-rate'); if (tr !== undefined) o.typoRate = tr;
+        const tc = nn('time-cap'); if (tc !== undefined) o.timeCapMin = tc;
+        if (flags['allow-no-proxy'] === true) o.allowNoProxy = true;
+        if (flags['keep-open'] === true) o.keepOpen = true;
+        if (flags.headless === true) o.headless = true;
+        if (flags.screenshots === true) o.screenshots = true;
+        const started = await client.taskRun({ prompt: promptText(), ...(eng ? { engine: eng } : {}), profileIds: csv(profiles), options: o });
+        if (flags['no-wait'] === true) { emit(started, showRun); return EXIT.OK; }
+        let cur = started; let shown = '';
+        for (;;) {
+          if (cur.status === 'finished' || cur.status === 'aborted') break;
+          const line = showRun(cur);
+          if (!json && line !== shown) { out.write(line); shown = line; }
+          await new Promise((r) => setTimeout(r, Number(env.ABX_POLL_MS) || 3000));
+          cur = await client.taskStatus(started.id);
+        }
+        emit(cur, showRun);
+        return cur.counts.failed > 0 ? EXIT.ERROR : EXIT.OK;
+      } else if (sub === 'status') {
+        emit(await client.taskStatus(need(2)), showRun);
+      } else if (sub === 'abort' || sub === 'pause' || sub === 'resume') {
+        const pr = str(flags, 'profile');
+        emit(await client.taskControl(need(2), sub, pr), showRun);
+      } else throw new UsageError(`Unknown task subcommand: ${sub ?? '(none)'}`);
     } else if (cmd === 'sync') {
       if (sub === 'start') {
         const master = str(flags, 'master'), fo = str(flags, 'followers');
