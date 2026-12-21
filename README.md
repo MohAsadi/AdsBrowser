@@ -41,6 +41,7 @@ Legend: **Done** = wired into API/CLI/MCP/UI and tested · **Lib** = library onl
 | Stable hashes across restarts, public checkers (Pixelscan/CreepJS/BrowserScan/Iphey), webdriver leak check | **Engine**: unverified |
 | Virtual camera, WebGPU/TLS toggles actually applied | Engine |
 | Cloud sync, teams, billing, cloud phones, mobile apps, certifications | No (out of scope) |
+| Bulk profiles by country (`docs/BULK-COUNTRY.md`) | **Done** (unit, API, CLI and UI tests; fake proxies + injected geo lookup). One own library proxy per profile (share-proxies off by default), country locale defaults with geo-sync on, typed personas, `Verify exit country` incl. duplicate-IP detection (a snapshot; a proxy's real country is only known from the exit lookup) |
 | CAPTCHA / SMS-code integrations | No (deliberately excluded) |
 
 ## Product surface (API `/v1`, CLI, MCP, UI)

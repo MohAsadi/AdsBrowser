@@ -7,6 +7,7 @@ import { organizeRoute } from './profiles/organize.js';
 import { libraryRoute } from './profiles/library.js';
 import { exportRoute } from './profiles/exporter.js';
 import { shortcutRoute } from './profiles/shortcut.js';
+import { bulkCountryRoute } from './profiles/bulkCountry.js';
 
 /**
  * Routes for the "profiles" feature batch (docs/FEATURE-PARITY.md, Batch 3: profile management UX). Owned by that batch only.
@@ -15,10 +16,11 @@ import { shortcutRoute } from './profiles/shortcut.js';
  *   POST /v1/tags/{rename,delete,color}     GET /v1/tags
  *   GET/POST /v1/views, DELETE /v1/views/:id            POST /v1/status-colors
  *   POST /v1/profiles/bulk | bulk-run | export          POST /v1/profiles/:id/{duplicate,meta,touch,shortcut}
+ *   POST /v1/profiles/bulk-country/{plan,create,verify}  GET /v1/profiles/bulk-country/{countries,status}   (docs/BULK-COUNTRY.md)
  *   /v1/proxy-library[/...]                 saved proxies (credentials encrypted, never returned)
  * A successful POST /v1/profiles/:id/start (any client) records lastUsedAt/launchCount via a response hook.
  */
-const ROUTES: Route[] = [organizeRoute, duplicateRoute, exportRoute, shortcutRoute, libraryRoute];
+const ROUTES: Route[] = [bulkCountryRoute, organizeRoute, duplicateRoute, exportRoute, shortcutRoute, libraryRoute];
 
 export function create(ctx: ExtCtx): ExtHandler {
   const store = ctx.opts.store;

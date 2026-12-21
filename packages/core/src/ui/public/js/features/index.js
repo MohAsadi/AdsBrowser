@@ -15,3 +15,4 @@ import './import/index.js'; // Batch 7: importers from other products + Check th
 import './engines/index.js'; // Batch 5: engine management (registry, per-profile engine, install/update with confirmation) + mobile emulation presets
 import './migrate/index.js'; // Move to another PC: export/import wizard (encrypted .abxmove with profiles, cookies, passwords)
 import './taskrunner/index.js'; // Task Runner: plain-language task on many profiles, staggered + humanized; CAPTCHAs pause for a human, never solved
+import './bulkcountry/index.js'; // Bulk profiles by country: counts per country -> one profile each with its OWN library proxy, country locale, typed personas, exit-country + duplicate-IP check

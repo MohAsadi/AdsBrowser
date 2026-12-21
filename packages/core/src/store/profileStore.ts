@@ -66,6 +66,17 @@ export interface ProfileData {
   mobile?: { device: string; orientation?: 'portrait' | 'landscape' };
   /** "Launch at app start" (Batch 4): the desktop shell starts every profile with this flag via GET /v1/profiles?autoLaunch=1. Set only through POST /v1/profiles/:id/auto-launch. */
   autoLaunch?: boolean;
+  /**
+   * "Bulk profiles by country" bookkeeping (docs/BULK-COUNTRY.md): the country the profile was created for, which library proxy it got
+   * (label only, never credentials) and the last exit-lookup snapshot. Written only by the /v1/profiles/bulk-country routes.
+   */
+  bulkCountry?: BulkCountryMeta;
+}
+
+export interface BulkCountryMeta {
+  country: string; batchId: string; createdAt: number;
+  proxyLabel?: string; noProxy?: boolean; sharedProxy?: boolean;
+  verify?: { at: number; countryStatus: 'verified' | 'mismatch' | 'unchecked'; ipStatus: 'unique' | 'duplicate' | 'unchecked'; exitIp?: string; exitCountry?: string; sharedWith?: string[]; error?: string };
 }
 
 export type WindowMode = 'natural' | 'emulated';
@@ -383,6 +394,11 @@ export class ProfileStore {
       const merged = { ...d, ...clean };
       // A stored proxy check describes the OLD proxy: drop it whenever the proxy changes (PATCH, assign, import...) unless the caller sets a fresh one.
       if ('proxy' in clean && !('proxyCheck' in clean) && JSON.stringify(clean.proxy ?? null) !== JSON.stringify(d.proxy ?? null)) delete merged.proxyCheck;
+      // The bulk-country snapshot (exit country/IP, proxy label) describes the OLD proxy as well: drop it, never show a stale "unique IP".
+      if ('proxy' in clean && !('bulkCountry' in clean) && merged.bulkCountry && JSON.stringify(clean.proxy ?? null) !== JSON.stringify(d.proxy ?? null)) {
+        const { verify: _v, proxyLabel: _l, sharedProxy: _s, noProxy: _n, ...keep } = merged.bulkCountry;
+        merged.bulkCountry = { ...keep, ...(clean.proxy ? {} : { noProxy: true }) };
+      }
       return merged;
     });
     this.audit?.record('profile.update', { profileId: id, fields: Object.keys(clean) });

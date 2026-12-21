@@ -31,6 +31,11 @@ const HELP = [
   '  profiles update <id> [--name N] [--tags a,b] [--notes T] [--group G] [--status S|none] [--start-pages ..] [--extensions ..]',
   '  profiles import --file F | --xlsx F.xlsx [--sheet NAME] [--map name=0,proxy=Proxy] [--delimiter ,] [--default-name N] [--dry-run]',
   '  profiles from-template --template ID [--count N] [--name N] [--first N] [--login L] [--email E] [--os OS]',
+  '  profiles bulk-country plan|create --countries US=5,CA=5,GB=3 [--name-template "{CC}_pc{n}"] [--pad N] [--start-at N] [--personas "Paul Smith,Ann Lee" | --personas-file F]',
+  '                  [--template ID] [--os OS] [--preset ID] [--folders] [--folder-parent NAME] [--spread-timezones] [--allow-no-proxy] [--share-proxies] [--verify]',
+  '  profiles bulk-country verify (--profiles a,b | --batch ID | --all)   |   status [--batch ID]   |   countries',
+  '                  (one OWN proxy from your library per profile, labelled for the country; --share-proxies BREAKS IP isolation and is off by default;',
+  '                   verify = exit lookup through each profile\'s proxy: country verified/mismatch + duplicate exit IPs; launches nothing; docs/BULK-COUNTRY.md)',
   '  profiles quick [--name N] [--os OS] [--proxy P] [--start] [--headless]     (disposable; wiped on stop)',
   '  profiles save-regular <id> [--name N]',
   '  profiles password <id> (--new-file F | env ABX_PROFILE_NEW_PASSWORD) [--old-file F | env ABX_PROFILE_PASSWORD] | --remove (old password required)',
@@ -91,7 +96,7 @@ const HELP = [
 ].join('\n');
 
 interface Parsed { pos: string[]; flags: Record<string, string | true> }
-const BOOL_FLAGS = new Set(['json', 'headless', 'trash', 'help', 'only-working', 'block-media', 'accept-consent', 'no-scroll', 'no-shuffle', 'dry-run', 'remove', 'verify', 'start', 'allow-remote', 'overwrite', 'include-data', 'auto-start', 'stop-after', 'no-wait', 'all', 'no-secrets', 'no-state', 'include-trash', 'include-audit', 'deep', 'no-apply-secrets', 'allow-no-proxy', 'keep-open', 'screenshots', 'task-headless']);
+const BOOL_FLAGS = new Set(['json', 'headless', 'trash', 'help', 'only-working', 'block-media', 'accept-consent', 'no-scroll', 'no-shuffle', 'dry-run', 'remove', 'verify', 'start', 'allow-remote', 'overwrite', 'include-data', 'auto-start', 'stop-after', 'no-wait', 'all', 'no-secrets', 'no-state', 'include-trash', 'include-audit', 'deep', 'no-apply-secrets', 'allow-no-proxy', 'keep-open', 'screenshots', 'task-headless', 'share-proxies', 'spread-timezones', 'folders']);
 /** Flags whose value is a secret: also accepted as --<name>-file F, or '-' for stdin. */
 const SECRET_FLAGS = new Set(['key', 'password', 'old', 'new', 'token', 'change-url']);
 const LOOPBACK = /^(localhost|127(?:\.\d{1,3}){3}|::1)$/i;
@@ -301,6 +306,59 @@ export async function runCli(argv: string[], ctx: CliEnv = {}): Promise<number> 
           const first = str(flags, 'first'); if (first !== undefined) body.startCount = Number(first);
           for (const k of ['login', 'email', 'os']) { const v = str(flags, k); if (v !== undefined) body[k] = v; }
           emit(await client.fromTemplate(body), (d) => [`created ${d.created.length}`, ...d.created.map((c: any) => `  ${c.id}\t${c.name}`), ...d.errors.map((e: any) => `  #${e.index}: ${e.message}`)].join('\n'));
+          break;
+        }
+        case 'bulk-country': {
+          const act = pos[2];
+          const inputBody = (): Record<string, unknown> => {
+            const spec = str(flags, 'countries'); if (!spec) throw new UsageError('--countries is required, e.g. --countries US=5,CA=5,GB=3');
+            const countries = csv(spec).map((part) => {
+              const m = /^([A-Za-z]{2})\s*[=:]\s*(\d{1,4})$/.exec(part);
+              if (!m) throw new UsageError(`Bad --countries entry "${part}" (expected CC=count, e.g. US=5)`);
+              return { code: m[1]!.toUpperCase(), count: Number(m[2]) };
+            });
+            const body: Record<string, unknown> = { countries };
+            const nt = str(flags, 'name-template'); if (nt !== undefined) body.nameTemplate = nt;
+            for (const [flag, key] of [['pad', 'pad'], ['start-at', 'startAt']] as const) { const v = str(flags, flag); if (v !== undefined) { if (!/^\d+$/.test(v)) throw new UsageError(`--${flag} must be a number`); body[key] = Number(v); } }
+            const pf = str(flags, 'personas-file'), pl = str(flags, 'personas');
+            if (pf !== undefined && pl !== undefined) throw new UsageError('Use either --personas or --personas-file');
+            if (pf !== undefined) body.personas = rfile(pf).split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+            else if (pl !== undefined) body.personas = csv(pl);
+            const tpl = str(flags, 'template'); if (tpl !== undefined) body.baseTemplateId = tpl;
+            const os = str(flags, 'os'); if (os !== undefined) body.os = os;
+            const pr = str(flags, 'preset'); if (pr !== undefined) body.preset = pr;
+            const fp = str(flags, 'folder-parent'); if (fp !== undefined) body.folderParent = fp;
+            if (flags.folders === true) body.createFolders = true;
+            if (flags['spread-timezones'] === true) body.spreadTimezones = true;
+            if (flags['allow-no-proxy'] === true) body.allowNoProxy = true;
+            if (flags['share-proxies'] === true) body.shareProxies = true;
+            return body;
+          };
+          const ipText = (r: any) => (r.ipStatus === 'duplicate' ? `DUPLICATE IP (with ${(r.sharedWith ?? []).join(', ')})` : r.ipStatus === 'unique' ? 'unique IP' : r.ipStatus === 'shared' ? 'shared proxy (by choice)' : 'IP not checked');
+          if (act === 'plan') {
+            emit(await client.bulkCountryPlan(inputBody()), (d) => [
+              ...d.rows.map((r: any) => `${r.status === 'refused' ? 'REFUSED' : r.status === 'no_proxy' ? 'NO PROXY' : 'ready'}${TAB}${r.name}${TAB}${r.country}${TAB}${r.persona ?? '-'}${TAB}${r.proxy ? r.proxy.label + (r.proxy.shared ? ' (SHARED)' : '') : '-'}${TAB}${r.locale.timezone} ${r.locale.languages.join(',')}${r.reason ? TAB + r.reason : ''}`),
+              `${d.summary.ready} ready, ${d.summary.noProxy} without proxy, ${d.summary.refused} refused`, ...d.warnings.map((w: any) => 'warning: ' + w.message)].join(NL));
+          } else if (act === 'create') {
+            const body = inputBody(); if (flags.verify === true) body.verify = true;
+            const d = await client.bulkCountryCreate(body);
+            emit(d, (x) => [`batch ${x.batchId}: created ${x.created} of ${x.requested} (${x.refused} refused, ${x.failed} failed)`,
+              ...x.results.map((r: any) => `${r.status}${TAB}${r.name}${TAB}${r.country}${TAB}${r.proxyLabel ?? '-'}${TAB}${ipText(r)}${r.countryStatus ? TAB + 'country ' + r.countryStatus + (r.exitCountry ? ' (' + r.exitCountry + ')' : '') : ''}${r.error ? TAB + r.error : r.reason ? TAB + r.reason : ''}`),
+              ...x.warnings.map((w: string) => 'warning: ' + w)].join(NL));
+            return d.created > 0 ? EXIT.OK : EXIT.ERROR;
+          } else if (act === 'verify') {
+            const sel: Record<string, unknown> = {};
+            const pr = str(flags, 'profiles'), bt = str(flags, 'batch');
+            if (pr !== undefined) sel.profileIds = csv(pr); if (bt !== undefined) sel.batchId = bt; if (flags.all === true) sel.all = true;
+            if (Object.keys(sel).length !== 1) throw new UsageError('Give exactly one of --profiles a,b | --batch ID | --all');
+            const d = await client.bulkCountryVerify(sel);
+            emit(d, (x) => x.results.map((r: any) => `${r.countryStatus.toUpperCase()}${TAB}${r.name}${TAB}intended ${r.country ?? '-'}${TAB}exit ${r.exitCountry ?? '-'} ${r.exitIp ?? ''}${TAB}${ipText(r)}${r.error && r.error !== 'no_intended_country' ? TAB + r.error : ''}`).join(NL) || '(nothing to verify)');
+            return d.results.some((r: any) => r.countryStatus === 'mismatch' || r.ipStatus === 'duplicate') ? EXIT.ERROR : EXIT.OK;
+          } else if (act === 'status') {
+            emit(await client.bulkCountryStatus(str(flags, 'batch')), (d) => d.profiles.map((p: any) => `${p.name}${TAB}${p.country}${TAB}${p.verify ? p.verify.countryStatus + ' / ' + p.verify.ipStatus : 'unchecked'}${TAB}${p.proxyLabel ?? (p.noProxy ? 'no proxy' : '-')}`).join(NL) || '(none)');
+          } else if (act === 'countries') {
+            emit(await client.bulkCountryCountries(), (d) => d.countries.map((c: any) => `${c.code}${TAB}${c.name}${TAB}${c.timezones[0]}${TAB}${c.acceptLanguage}${TAB}proxies ${c.proxies.unused}/${c.proxies.labelled} unused`).join(NL));
+          } else throw new UsageError('Usage: profiles bulk-country plan|create|verify|status|countries');
           break;
         }
         case 'quick': {

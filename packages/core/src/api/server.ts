@@ -19,6 +19,8 @@ import type { Vault } from '../vault/vault.js';
 import { createVaultRoutes } from './vault.js';
 import { describePresets, describeAllPresets } from '../fingerprint/presets.js';
 
+export type BulkGeoLookup = ((proxy: import('../engine/adapter.js').ProxyConfig) => Promise<{ ip: string; country: string }>) & { invalidate?: (proxy: import('../engine/adapter.js').ProxyConfig) => void };
+
 export interface ApiOptions {
   /**
    * Task runner (POST /v1/tasks/*). OPERATOR-level options, never settable through a request: `allowLocal` lets task prompts target
@@ -26,6 +28,12 @@ export interface ApiOptions {
    * limit (default 6); `deps` replaces runner dependencies in tests.
    */
   tasks?: { allowLocal?: boolean; searchPerMinute?: number; deps?: Partial<import('../automation/taskprompt/runner.js').TaskRunnerDeps> };
+  /**
+   * Bulk profiles by country (POST /v1/profiles/bulk-country/verify): the exit-IP lookup used to compare a profile's real exit country
+   * and IP with the intended ones. OPERATOR-level (main.ts passes the same createGeoLookup as the launcher unless ABX_GEO_MATCH=0; absent = the
+   * verify action answers 409). Tests inject a fake. It is only ever called with a profile's own proxy and launches nothing.
+   */
+  bulkCountry?: { geoLookup?: BulkGeoLookup; /** test hook: total time one verify call may spend starting lookups (default 240 s) */ verifyBudgetMs?: number };
   launcher: Launcher;
   store: ProfileStore;
   apiKey: string;

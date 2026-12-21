@@ -68,6 +68,11 @@ export class ApiClient {
   async listTemplates() { return ((await this.request('GET', '/v1/templates'))?.templates ?? []) as any[]; }
   createTemplate(t: Record<string, unknown>) { return this.request('POST', '/v1/templates', t); }
   deleteTemplate(id: string) { return this.request('DELETE', `/v1/templates/${encodeURIComponent(id)}`); }
+  bulkCountryPlan(body: Record<string, unknown>) { return this.request('POST', '/v1/profiles/bulk-country/plan', body); }
+  bulkCountryCreate(body: Record<string, unknown>) { return this.request('POST', '/v1/profiles/bulk-country/create', body); }
+  bulkCountryVerify(body: Record<string, unknown>) { return this.request('POST', '/v1/profiles/bulk-country/verify', body); }
+  bulkCountryStatus(batchId?: string) { return this.request('GET', `/v1/profiles/bulk-country/status${batchId ? `?batchId=${encodeURIComponent(batchId)}` : ''}`); }
+  bulkCountryCountries() { return this.request('GET', '/v1/profiles/bulk-country/countries'); }
   fromTemplate(body: Record<string, unknown>) { return this.request('POST', '/v1/profiles/from-template', body); }
   quickProfile(body: Record<string, unknown>) { return this.request('POST', '/v1/profiles/quick', body); }
   saveRegular(id: string, name?: string) { return this.request('POST', `/v1/profiles/${encodeURIComponent(id)}/save-regular`, name ? { name } : {}); }

@@ -1,0 +1,13 @@
+/* Bulk profiles by country (loaded by core/css.js loadCss('bulkcountry')). Colours come from the tokens in style.css. */
+.bulkcountry textarea { width: 100%; box-sizing: border-box; min-height: 80px; }
+.bulkcountry .bcrow { gap: 8px; margin: 4px 0; }
+.bulkcountry .bc-count { width: 90px; }
+.bulkcountry .bcshare { color: var(--danger, #c62828); font-weight: 600; }
+.bulkcountry .bcalert { border: 2px solid var(--warn, #b26a00); border-radius: 8px; padding: 8px 12px; margin: 8px 0; background: var(--panel2); }
+.bulkcountry .bctable { margin: 8px 0; }
+.bulkcountry .bctable td, .bulkcountry .bctable th { text-align: start; padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.bulkcountry .rowbad td { background: var(--panel2); }
+.bulkcountry label.taskopt { flex-direction: row; max-width: 640px; font-size: 13px; color: var(--fg); margin: 4px 0; }
+.bulkcountry label.inline { margin: 4px 0; }
+.bulkcountry label.taskopt input[type="text"], .bulkcountry label.taskopt select { min-width: 220px; }
+.bulkcountry .bcshare { color: var(--danger, #c62828); font-weight: 600; }

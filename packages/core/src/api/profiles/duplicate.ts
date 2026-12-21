@@ -34,7 +34,7 @@ export function parseDupOptions(b: O, allowName = true): DupOptions {
 }
 
 // Never carried to a copy: identity, lifecycle, secrets and usage counters (the engine pin is re-created by the store).
-const DROP = ['id', 'createdAt', 'deletedAt', 'passwordProtected', 'lock', 'engine', 'ephemeral', 'proxyCheck', 'lastUsedAt', 'launchCount', 'pinned', 'favorite'] as const;
+const DROP = ['id', 'createdAt', 'deletedAt', 'passwordProtected', 'lock', 'engine', 'ephemeral', 'proxyCheck', 'lastUsedAt', 'launchCount', 'pinned', 'favorite', 'bulkCountry'] as const;
 
 export function nameFor(src: Profile, o: DupOptions, index: number): string {
   if (o.literal && o.name) return o.name; // folder clone: keep names verbatim (a name containing {{ must not be macro-expanded)
